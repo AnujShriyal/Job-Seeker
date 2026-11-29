@@ -113,8 +113,8 @@ def tailor_resume(
                 "institution": e.institution,
                 "degree": e.degree,
                 "field_of_study": e.field_of_study,
-                "start_year": e.start_year,
-                "end_year": e.end_year,
+                "start_date": e.start_date,
+                "end_date": e.end_date,
             }
             for e in profile.education
         ],

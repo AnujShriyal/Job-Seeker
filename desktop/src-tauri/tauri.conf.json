@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "splash",
-        "title": "Starting JobSeeker…",
+        "title": "Starting JobSeeker\u2026",
         "width": 420,
         "height": 200,
         "resizable": false,
@@ -39,6 +39,18 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "certificateThumbprint": null
+    }
   }
 }

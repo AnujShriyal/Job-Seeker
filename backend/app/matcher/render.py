@@ -66,8 +66,8 @@ def to_typst_code(data: TailoredResumeData, template_name: str = "ats_classic.ty
         lines.append(f'      institution: "{_esc(edu["institution"])}",')
         lines.append(f'      degree: "{_esc(edu["degree"])}",')
         lines.append(f'      field_of_study: "{_esc(edu["field_of_study"])}",')
-        lines.append(f'      start_year: "{edu["start_year"]}",')
-        lines.append(f'      end_year: "{edu.get("end_year", "Present")}",')
+        lines.append(f'      start_date: "{edu.get("start_date", edu.get("start_year", ""))}",')
+        lines.append(f'      end_date: "{edu.get("end_date") or edu.get("end_year") or "Present"}",')
         lines.append("    ),")
     lines.append("  ),")
 

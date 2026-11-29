@@ -159,8 +159,8 @@ def _load_full_profile(db: Session, profile: CandidateProfile) -> CandidateProfi
                 institution=e.institution,
                 degree=e.degree,
                 field_of_study=e.field_of_study,
-                start_year=e.start_year,
-                end_year=e.end_year,
+                start_date=e.start_date,
+                end_date=e.end_date,
                 gpa=e.gpa,
                 honors=e.honors or [],
             )
@@ -301,8 +301,8 @@ def upsert_profile(payload: CandidateProfileIn, db: Session = Depends(get_db)) -
                     institution=edu.institution,
                     degree=edu.degree,
                     field_of_study=edu.field_of_study,
-                    start_year=edu.start_year,
-                    end_year=edu.end_year,
+                    start_date=edu.start_date,
+                    end_date=edu.end_date,
                     gpa=edu.gpa,
                     honors=edu.honors,
                 )

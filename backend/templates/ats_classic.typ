@@ -108,7 +108,7 @@
       #grid(
         columns: (1fr, auto),
         [*#edu.institution* -- #emph(edu.degree) in #edu.field_of_study],
-        [#text(size: 9pt)[#edu.start_year -- #edu.end_year]],
+        [#text(size: 9pt)[#edu.start_date -- #edu.end_date]],
       )
     ]
   ]

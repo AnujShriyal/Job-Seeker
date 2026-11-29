@@ -30,8 +30,25 @@ export default function ApplicationsPage() {
         title="Applications"
         subtitle="The accountability ledger — every submission, its mode, duration and confirmation receipt, kept immutably."
         actions={
-          <Button variant="outline" size="md" disabled>
-            <Download className="size-4" /> Export
+          <Button
+            variant="outline"
+            size="md"
+            onClick={async () => {
+              const { ensureApi } = await import("@/lib/bootstrap");
+              const { baseUrl, token } = await ensureApi();
+              const res = await fetch(baseUrl + "/api/v1/applications/export", {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+              });
+              const blob = await res.blob();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "applications.csv";
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            <Download className="size-4" /> Export CSV
           </Button>
         }
       />

@@ -198,3 +198,15 @@ QA auditor verdict was FAIL (4×P1, 8×P2) — all empirically reproduced, all f
 - **P1-4** /ws/telemetry ignored the bearer token in sidecar mode → token+enforce on app.state, WS validates ?token=/Bearer, closes 4401 → no-token rejected ✓, with-token PONG ✓
 - **P2 batch**: autonomous gate now reads the DB system_settings row (UI toggle no longer inert) · crawl-cap window → local midnight · matcher queue ordered + ≤3 attempts before failed · config default 30→5 · dead ternary/approve cleaned · QUEUED status precondition on execute_application
 - Root cause note: all four P1s were runtime-only — no test executed jobs endpoints against a live client. The audit's empirical method caught what static parity checks couldn't. Runtime regression proof now runs before every backend close.
+
+### 2026-11-29 — FULL PIPELINE PROVEN LIVE (no LLM key needed) + final gaps closed
+**LIVE END-TO-END RUN (the money proof):** profile seeded with verified bullets → deterministic tailor selected 3 bullets (fact-check PASSED) → **real tailored resume PDF generated (Typst, 1 page, 29KB)** → engine launched a VISIBLE Chrome → filled the served mock ATS (contact, resume upload, screening) → **PAUSED_FOR_REVIEW** → owner approve → **SUBMITTED** — receipt `MOCK-ATS-2026-0001`, screenshot saved, **5 QA audit rows**, duration 130s, job status `applied`.
+**Bugs found & fixed during the live run:**
+- Engine used a hardcoded nonexistent `data/resumes/default.pdf` → now uses the job's latest tailored artifact (absolute-path resolve) + passes cover letter text
+- Education schema/ORM drift (`start_year` vs `start_date`) → aligned schema, routes, tailor, render, and both Typst templates
+- Profile Out models lacked `from_attributes` → ORM validation crashed the engine; added to all 8 Out models
+- Working-hours gate silently swallowed a NameError (missing `import json`) and read config instead of DB → DB-driven, import fixed
+- ROOT CAUSE of the whole session's flakiness: **3 duplicate uvicorn instances bound to :8000 simultaneously** (Windows allows duplicate binds) — requests randomly hit stale-code processes. Killed all; single-instance rule now critical ops knowledge.
+- Matcher poison-pill guard: 3 failed scoring attempts → job retired to `failed` (queue can't starve)
+**Wired:** Applications Export CSV button → live `/applications/export` endpoint; D2 NSIS bundle scaffold (icons + targets; signing cert still needs owner decision)
+**Milestone suite:** 88 passed / 1 skipped. Frontend build green.

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SkillBase(BaseModel):
@@ -25,6 +25,7 @@ class SkillIn(SkillBase):
 
 
 class SkillOut(SkillBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     candidate_id: Optional[str] = None
 
@@ -44,6 +45,7 @@ class BulletIn(BulletBase):
 
 
 class BulletOut(BulletBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     experience_id: Optional[str] = None
     project_id: Optional[str] = None
@@ -66,6 +68,7 @@ class WorkExperienceIn(WorkExperienceBase):
 
 
 class WorkExperienceOut(WorkExperienceBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     candidate_id: Optional[str] = None
     bullets: List[BulletOut] = Field(default_factory=list)
@@ -75,8 +78,8 @@ class EducationBase(BaseModel):
     institution: str
     degree: str
     field_of_study: str
-    start_year: int
-    end_year: Optional[int] = None
+    start_date: str  # YYYY or YYYY-MM (matches education table columns)
+    end_date: Optional[str] = None
     gpa: Optional[float] = None
     honors: List[str] = Field(default_factory=list)
 
@@ -86,6 +89,7 @@ class EducationIn(EducationBase):
 
 
 class EducationOut(EducationBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     candidate_id: Optional[str] = None
 
@@ -104,6 +108,7 @@ class ProjectIn(ProjectBase):
 
 
 class ProjectOut(ProjectBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     candidate_id: Optional[str] = None
     bullets: List[BulletOut] = Field(default_factory=list)
@@ -123,6 +128,7 @@ class CertificationIn(CertificationBase):
 
 
 class CertificationOut(CertificationBase):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     candidate_id: Optional[str] = None
 
@@ -168,6 +174,7 @@ class CandidateProfileIn(BaseModel):
 
 
 class CandidateProfileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     full_name: str
     email: str
@@ -201,6 +208,7 @@ class CandidateProfileOut(BaseModel):
 
 
 class ResumeImportDraftOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     draft_id: str
     draft: Dict[str, Any]
 

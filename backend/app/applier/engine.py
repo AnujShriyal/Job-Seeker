@@ -12,6 +12,7 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, time, timezone
@@ -54,14 +55,33 @@ def approve_application(application_id: str) -> bool:
     return False
 
 
-def is_within_working_hours() -> bool:
-    """Check if current local time is within 08:30 to 18:30."""
+def is_within_working_hours(db: Session | None = None) -> bool:
+    """Check local time against the working-hours window from system_settings."""
     if os.getenv("AUTOJOB_TEST_MODE", "").lower() in ("1", "true", "yes"):
         return True
-    now_local = datetime.now().time()
-    start = time(8, 30)
-    end = time(18, 30)
-    return start <= now_local <= end
+
+    start_s, end_s, days = "08:30", "18:30", [0, 1, 2, 3, 4]
+    own = False
+    db = db or SessionLocal()
+    own = db is not None and db is not SessionLocal() or own
+    try:
+        from app.models.settings import AppSetting
+        row = db.query(AppSetting).filter(AppSetting.key == "system_settings").first()
+        if row and row.value:
+            cfg = json.loads(row.value).get("working_hours", {})
+            start_s = cfg.get("start", start_s)
+            end_s = cfg.get("end", end_s)
+            days = cfg.get("days", days)
+    except Exception:
+        pass
+
+    now = datetime.now().astimezone()
+    if now.weekday() not in days:
+        return False
+    hhmm = now.strftime("%H:%M")
+    if start_s <= hhmm <= end_s:
+        return True
+    return False
 
 
 class ApplicationEngine:
@@ -91,7 +111,7 @@ class ApplicationEngine:
         settings = get_settings()
 
         # 1. Working hours check
-        if not override_working_hours and not is_within_working_hours():
+        if not override_working_hours and not is_within_working_hours(self.db):
             raise AppException(
                 code="OUTSIDE_WORKING_HOURS",
                 message="Automated submissions only run during working hours (08:30-18:30 local).",
@@ -243,11 +263,24 @@ class ApplicationEngine:
             else:
                 effective_mode = "ASSISTED_REVIEW"
 
-            # Tailored resume path
-            resume_path = Path("data/resumes/default.pdf")
-            if app_record.tailored_resume_id:
-                # Can locate specific tailored resume artifact if needed
-                pass
+            # Tailored resume path: use the job's latest tailored artifact (D1/D3)
+            resume_path = None
+            cover_letter_text = None
+            latest_resume = None
+            for tr in sorted(
+                job.tailored_resumes, key=lambda t: t.created_at or datetime.min, reverse=True
+            ):
+                latest_resume = tr
+                break
+            if latest_resume is not None and latest_resume.resume_pdf_path:
+                candidate_path = Path(latest_resume.resume_pdf_path)
+                if not candidate_path.is_absolute():
+                    candidate_path = Path.cwd() / candidate_path
+                if candidate_path.is_file():
+                    resume_path = candidate_path
+                    logger.info("Application %s: using tailored resume %s", app_record.id, candidate_path)
+            if latest_resume is not None:
+                cover_letter_text = latest_resume.cover_letter_text
 
             approval_event = get_approval_event(app_record.id) if effective_mode == "ASSISTED_REVIEW" else None
 
@@ -302,7 +335,7 @@ class ApplicationEngine:
                 page=page,
                 profile=profile_out,
                 resume_pdf_path=resume_path,
-                cover_letter=None,
+                cover_letter=cover_letter_text,
                 submission_mode=app_record.submission_mode,
                 approval_event=approval_event,
                 on_qa_answered=on_qa,

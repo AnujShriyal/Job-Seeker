@@ -49,6 +49,16 @@ async def process_score_queue(db: Session, batch_size: int = 5) -> int:
             processed += 1
         except Exception as exc:
             logger.error("Error scoring job %s: %s", job.id, exc)
+            # Poison-pill guard: after 3 failed attempts, retire the job so it
+            # cannot starve the queue forever.
+            meta = dict(job.job_metadata or {})
+            attempts = int(meta.get("score_attempts", 0)) + 1
+            meta["score_attempts"] = attempts
+            if attempts >= 3:
+                job.status = "failed"
+                job.match_reasons = [f"scoring failed after {attempts} attempts: {exc}"]
+                logger.warning("Job %s retired after %d scoring attempts", job.id, attempts)
+            job.job_metadata = meta
 
     db.commit()
     return processed
