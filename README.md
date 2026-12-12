@@ -53,25 +53,29 @@ cd backend && uvicorn app.main:app   # http://127.0.0.1:8000
 ## Build Tracker — live done/pending
 
 **DONE**
-- ✅ Docs v2.2: website→desktop architecture, frozen API contract (§7–8), 8-week→accelerated plan
-- ✅ Frontend Week 0: Next.js static export, tokens, app shell, typed API/WS clients, MSW, 9 routes — build GREEN
-- ✅ Desktop D0: Tauri 2 scaffold + stub sidecar handshake
-- ✅ Fixtures base: mock ATS (3-state), company registry (115 companies verified), manifest, parity tests (38→52 green)
-- ✅ Phase 0: git baseline (5 commits, venv excluded)
-- ✅ Frontend beauty pass: aurora/glass materials, framer-motion, ⌘K palette, glowing score chips, count-ups, progress rings, animated funnel — build GREEN, screens verified visually
-- ✅ MSVC Build Tools installed; Rust 1.99.1 working
-- ✅ Backend (Gemini) sprint: boots, full §7 route surface, 52 tests passing, /health shape exact
+- ✅ Docs v2.2: website→desktop architecture, frozen API contract (§7–8), accelerated plan
+- ✅ Backend core loop (M0–M6): 26 contract routes + `/ws/telemetry`, runtime handshake/token/Host guard, crawler (Greenhouse/Lever/Ashby) at 5-minute interval / 50 companies/day with DB-backed settings
+- ✅ Matcher + deterministic tailor + Typst PDF resume generation (fact-check pass), mock ATS applier with PAUSED_FOR_REVIEW → approve → SUBMITTED
+- ✅ Live DB (2026-12-12): 9,865 jobs · 3,385 scored (avg 79.7, max 97) · 4,832 skipped · 1,646 filtered_out · 1 applied · 1 ready_to_apply · 2 tailored resumes · 1 SUBMITTED (`MOCK-ATS-2026-0001`, 5 QA rows, 130 s)
+- ✅ Test suite: 88 passed / 1 skipped (2026-12-12; the last failure was an environmental missing Playwright Chromium, now installed)
+- ✅ Frontend (F0–F4): 9 routes, static export GREEN (`frontend/out`), v5 shell with collapsible sidebar, all screens real
+- ✅ Desktop D0–D1: Tauri 2 shell, splash → main, real PyInstaller sidecar (`backend/packaging/dist/autojob-core`, onedir, ~380 MB) preferred over the stub, `AUTOJOB_READY` handshake + exit-kill verified, cargo build GREEN (debug)
+- ✅ Fixtures & QA: mock ATS (3-state), company registry (115 companies verified), manifest, contract examples, 30-JD corpus, GH/Lever/Ashby/LinkedIn/CAPTCHA fixtures, parity + QA audit passes
 
 **PENDING**
-- ⏳ Backend M0 close-out: /health under /api/v1 (P1 deviation), real openapi-M0.json, PyInstaller sidecar exe
-- ⏳ Backend M1–M6: crawler live sweep, matcher scoring, tailor+Typst, applier adapters, LinkedIn gate, stats
-- ⏳ Fixture agents running: GH/Lever recordings, 30-JD corpus, contract examples, LinkedIn/Ashby/CAPTCHA
-- ⏳ Desktop: cargo build verification (running), then Gate-0 desktop half
-- ⏳ Frontend F1: onboarding wizard + job detail
-- ⏳ QA orchestrator pass over Phase 2 frontend
+- ⏳ D2 installer: NSIS bundle target configured in `tauri.conf.json`, but **no release build produced yet** — the installer asset does not exist
+- ⏳ Code signing: no certificate decided (`certificateThumbprint: null`)
+- ⏳ Updater manifest + CI release pipeline (neither exists)
+- ⏳ D3 desktop polish + clean-VM QA matrix (not started)
+- ⏳ LLM API key in the OS keyring — matcher/tailor currently run deterministic/degraded
+- ⏳ Real onboarding — profile is still the seeded test profile "Ada Lovelace"
+- ⏳ First live ATS application — only the mock ATS has been exercised end-to-end
+- ⏳ CSP locked in the Tauri config — still `null` (dynamic-port decision D26)
+- ⏳ LinkedIn lane enablement — intentionally disabled (`linkedin_opt_in: false`) pending owner opt-in
 
-**LATEST (accelerated session 2)**
-- ✅ QA orchestrator verdict PASS-WITH-FIXES → all 10 findings fixed & pushed
-- ✅ 30-JD golden corpus (real postings, live APIs) · GH×3/Lever×2 recordings pushed
-- ✅ Gemini P1 (/api/v1/health alias) verified closed by lead boot test
-- ⏳ Backend M1–M6 (Gemini, in progress) · openapi-M0 real snapshot · JD-corpus-driven matcher validation
+**LATEST (2026-12-12 status reconciliation)**
+- ✅ Full pipeline proven live on 29 Nov 2026: profile → deterministic tailor (fact-check passed) → Typst PDF → visible Chrome → mock ATS filled → PAUSED_FOR_REVIEW → human approve → SUBMITTED
+- ✅ Repo verified: HEAD `07d6932`, branch `main`, clean tree, in sync with `origin/main`
+- ✅ The 5 FAILED runs from 29 Nov were all `#step-screening` timeouts — since fixed (only the mock ATS run has been submitted since)
+- ⏳ D2 in progress — installer configured but not built, unsigned; updater + CI still absent
+- ⏳ Owner actions outstanding: LLM key · real onboarding · live ATS run · signing certificate · CSP decision · LinkedIn opt-in

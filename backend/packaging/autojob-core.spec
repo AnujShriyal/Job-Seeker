@@ -24,6 +24,11 @@ templates_dir = BACKEND_DIR / "templates"
 if templates_dir.is_dir():
     datas.append((str(templates_dir), "templates"))
 
+# Company registry seed + recorded fixtures (the crawler needs the registry)
+fixtures_dir = BACKEND_DIR / "fixtures"
+if fixtures_dir.is_dir():
+    datas.append((str(fixtures_dir), "fixtures"))
+
 hiddenimports = [
     "uvicorn.logging",
     "uvicorn.loops",
@@ -36,8 +41,10 @@ hiddenimports = [
     "uvicorn.lifespans",
     "uvicorn.lifespans.on",
     "sqlalchemy.sql.default_comparator",
+    "sqlalchemy.dialects.sqlite",
+    "sqlalchemy.dialects.sqlite.pysqlite",
     "sqlite3",
-] + collect_submodules("app")
+] + collect_submodules("alembic") + collect_submodules("app")
 
 a = Analysis(
     [str(BACKEND_DIR / "app" / "cli.py")],

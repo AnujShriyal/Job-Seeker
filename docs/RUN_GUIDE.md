@@ -108,3 +108,32 @@ npm run build
 | Jobs show `score_queued` forever | no LLM key (matcher runs degraded) or no profile | add key via Settings / `POST /settings/llm-key`; complete `/onboarding` |
 | Everything scores `skipped` | thin profile (too few skills) or genuinely weak matches | add real skills/experiences in Profile — scores are honest |
 | `CAPTCHA_BLOCKED` | a challenge appeared during apply | solve it in the automation browser window within 5 min, or the run aborts by design |
+
+## 8. Build the Windows installer
+
+One script does the whole chain (PyInstaller sidecar → staged Tauri resources → Next static export → NSIS installer):
+
+```powershell
+cd C:\Users\aryan\Desktop\Auto-Job
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+Stages can be skipped individually: `-SkipSidecar`, `-SkipFrontend`, `-SkipTauri`.
+
+Outputs:
+
+| Artifact | Path |
+|---|---|
+| Sidecar (one-folder) | `backend\packaging\dist\autojob-core\` |
+| Staged bundle resources (gitignored) | `desktop\src-tauri\resources\autojob-core\` |
+| Static UI | `frontend\out\` |
+| Release shell + installer | `desktop\src-tauri\target\release\` and `...\bundle\nsis\JobSeeker_<version>_x64-setup.exe` |
+
+Notes:
+
+- The installer is **unsigned** (`certificateThumbprint: null`) — SmartScreen warns on first run until a certificate is configured.
+- `tauri build` runs the frontend export itself (`beforeBuildCommand`), so a separate `npm run build` is only needed for a standalone export.
+- The sidecar applies bundled Alembic migrations on first boot, so a fresh install does not need `alembic upgrade head`.
+- First-launch data lives in `%LOCALAPPDATA%\JobSeeker\data` (the shell passes `--data-dir`, `--port 0` and `--parent-pid` to the sidecar).
+- Playwright's browser binaries are **not** bundled; install them once per machine (the applier needs them):
+  `backend\.venv\Scripts\python -m playwright install chromium`

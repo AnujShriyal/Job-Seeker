@@ -26,3 +26,6 @@ venv/
 .mypy_cache/
 backend/packaging/dist/
 backend/packaging/build/
+
+# staged sidecar resources (built by scripts/package.ps1)
+desktop/src-tauri/resources/

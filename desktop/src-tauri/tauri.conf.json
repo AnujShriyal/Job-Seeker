@@ -8,14 +8,14 @@
     "beforeDevCommand": "npm --prefix ../frontend run dev",
     "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "npm --prefix ../frontend run build",
-    "frontendDist": "../frontend/out"
+    "frontendDist": "../../frontend/out"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
         "label": "splash",
-        "title": "Starting JobSeeker\u2026",
+        "title": "Starting JobSeeker…",
         "width": 420,
         "height": 200,
         "resizable": false,
@@ -46,6 +46,9 @@
     "icon": [
       "icons/icon.ico"
     ],
+    "resources": {
+      "resources/": ""
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

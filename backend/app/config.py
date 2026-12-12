@@ -1,8 +1,21 @@
+import sys
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def resource_root() -> Path:
+    """Directory that holds bundled runtime data (templates, fixtures, alembic).
+
+    Frozen sidecar: PyInstaller unpacks bundles into ``sys._MEIPASS`` (the
+    ``_internal`` folder of the one-folder build). Dev: the ``backend`` folder.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return Path(__file__).resolve().parents[1]
 
 
 class Settings(BaseSettings):
@@ -25,15 +38,15 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("AUTOJOB_DATA_DIR", "data_dir"),
     )
     db_path: Path = Field(
-        default=Path("data/autojob.db"),
+        default=Path("autojob.db"),
         validation_alias=AliasChoices("AUTOJOB_DB_PATH", "db_path"),
     )
     browser_profile: Path = Field(
-        default=Path("data/browser-profile"),
+        default=Path("browser_profile"),
         validation_alias=AliasChoices("AUTOJOB_BROWSER_PROFILE", "browser_profile"),
     )
     output_dir: Path = Field(
-        default=Path("data/output"),
+        default=Path("output"),
         validation_alias=AliasChoices("AUTOJOB_OUTPUT_DIR", "output_dir"),
     )
     fixtures_dir: Path = Field(
@@ -98,6 +111,20 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("AUTOJOB_BROWSER_HEADLESS", "browser_headless"),
     )
+
+    @model_validator(mode="after")
+    def _resolve_relative_paths(self) -> "Settings":
+        """Anchor writable paths to the data dir and bundled assets to the app root."""
+        self.data_dir = self.data_dir.resolve()
+        for name in ("db_path", "browser_profile", "output_dir"):
+            value = getattr(self, name)
+            if not value.is_absolute():
+                setattr(self, name, self.data_dir / value)
+        if not self.templates_dir.is_absolute():
+            self.templates_dir = resource_root() / self.templates_dir
+        if not self.fixtures_dir.is_absolute():
+            self.fixtures_dir = resource_root() / self.fixtures_dir
+        return self
 
     @property
     def database_url(self) -> str:

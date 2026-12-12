@@ -1,15 +1,14 @@
-//! JobSeeker — Tauri 2 desktop shell (Week 0 / D0 scaffold).
+//! JobSeeker — Tauri 2 desktop shell.
 //!
 //! Boot sequence per DESKTOP_PACKAGING_SPEC.md §3.1:
 //!   1. splash window is visible immediately (tauri.conf.json),
-//!   2. spawn the sidecar (stub in D0; real `autojob-core.exe` from D1),
-//!   3. read the one-line `AUTOJOB_READY {json}` stdout handshake,
+//!   2. spawn the bundled sidecar (`autojob-core.exe`, stub fallback in D0),
+//!   3. read the one-line `AUTOJOB_READY {json}` stdout handshake (20 s timeout),
 //!   4. show the main window (loads the Next.js export), close the splash,
 //!   5. the frontend fetches port+token via the `get_bootstrap` IPC command.
 //!
-//! D1 hardening (tracked in docs/STATUS.md): async spawn with the 20 s
-//! timeout + retry screen, supervision/restart, parent-pid watchdog,
-//! single-instance guard, locked CSP (dynamic-port decision), crash dialogs.
+//! Still tracked in docs/STATUS.md: async spawn with a retry screen,
+//! supervision/restart, single-instance guard, locked CSP (D26).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,7 +16,11 @@ use serde::Serialize;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::Manager;
+
+/// How long the shell waits for the sidecar's `AUTOJOB_READY` line.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 struct Bootstrap {
@@ -55,8 +58,21 @@ fn kill_sidecar() {
     }
 }
 
+/// Writable per-user data directory. The installer lives under Program Files,
+/// so the sidecar must never fall back to a `./data` directory next to the exe.
+fn app_data_dir() -> std::path::PathBuf {
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let dir = std::path::PathBuf::from(base).join("JobSeeker").join("data");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    std::path::PathBuf::from("./data")
+}
+
 /// Resolve the sidecar binary: `JOBSEEKER_SIDECAR_PATH` env override first,
-/// then the sibling `autojob-core-stub(.exe)` built alongside this app.
+/// then the bundled sidecar (resource folder or next to the shell binary),
+/// and finally the Week-0 stub built alongside this app.
 fn sidecar_path() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("JOBSEEKER_SIDECAR_PATH") {
         let path = std::path::PathBuf::from(p);
@@ -66,44 +82,89 @@ fn sidecar_path() -> Option<std::path::PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    // D1: prefer the real PyInstaller sidecar, fall back to the Week-0 stub.
-    for name in if cfg!(windows) {
-        ["autojob-core.exe", "autojob-core-stub.exe"]
+    let (real, stub) = if cfg!(windows) {
+        ("autojob-core.exe", "autojob-core-stub.exe")
     } else {
-        ["autojob-core", "autojob-core-stub"]
-    } {
-        let path = dir.join(name);
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    None
+        ("autojob-core", "autojob-core-stub")
+    };
+    let candidates = [
+        dir.join(real),
+        dir.join("autojob-core").join(real),
+        dir.join("resources").join("autojob-core").join(real),
+        dir.join("resources").join("autojob-core").join("autojob-core").join(real),
+        dir.join(stub),
+    ];
+    candidates.into_iter().find(|path| path.exists())
 }
 
 /// Spawn the sidecar and read the `AUTOJOB_READY {json}` handshake line.
-/// D0 note: blocking read is acceptable for the stub; the real sidecar gets
-/// an async spawn with the 20 s timeout + retry screen (D1).
 fn spawn_sidecar() -> Result<Bootstrap, String> {
     let path = sidecar_path().ok_or("sidecar binary not found (build the workspace: cargo build)")?;
+    let data_dir = app_data_dir();
     let mut child = Command::new(&path)
+        .arg("--port")
+        .arg("0")
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", path.display()))?;
 
-    let stdout = child.stdout.take().ok_or("sidecar stdout unavailable")?;
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("sidecar handshake read failed: {e}"))?;
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("sidecar stdout unavailable".to_string());
+        }
+    };
 
-    let payload = line
-        .trim()
-        .strip_prefix("AUTOJOB_READY ")
-        .ok_or_else(|| format!("unexpected sidecar handshake: {line:.80}"))?;
-    let bootstrap: Bootstrap =
-        serde_json::from_str(payload).map_err(|e| format!("handshake JSON invalid: {e}"))?;
+    // Read the handshake off the UI thread with a hard timeout so a wedged
+    // sidecar can never leave the app stuck on the splash screen.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).map(|_| line);
+        let _ = tx.send(read);
+    });
+
+    let line = match rx.recv_timeout(HANDSHAKE_TIMEOUT) {
+        Ok(Ok(line)) => line,
+        Ok(Err(e)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("sidecar handshake read failed: {e}"));
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "sidecar handshake timed out after {}s",
+                HANDSHAKE_TIMEOUT.as_secs()
+            ));
+        }
+    };
+
+    let payload = match line.trim().strip_prefix("AUTOJOB_READY ") {
+        Some(payload) => payload,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("unexpected sidecar handshake: {line:.80}"));
+        }
+    };
+    let bootstrap: Bootstrap = match serde_json::from_str(payload) {
+        Ok(bootstrap) => bootstrap,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("handshake JSON invalid: {e}"));
+        }
+    };
 
     *SIDECAR_CHILD.lock().expect("sidecar child poisoned") = Some(child);
     Ok(bootstrap)
@@ -120,7 +181,7 @@ fn main() {
         .setup(move |app| {
             if sidecar.is_err() {
                 eprintln!(
-                    "[jobseeker] sidecar failed: {:?} — showing main window anyway (D1 adds the retry screen)",
+                    "[jobseeker] sidecar failed: {:?} — showing main window anyway (retry screen still pending)",
                     sidecar.as_ref().err()
                 );
             }

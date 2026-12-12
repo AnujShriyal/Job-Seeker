@@ -5,27 +5,32 @@
 
 ## Current
 
+*Snapshot verified 2026-12-12 · HEAD `07d6932` (29 Nov 2026) · branch `main`, clean tree, in sync with `origin/main`.*
+
 | | Backend (Gemini Antigravity) | Frontend (ZCode) | Desktop shell (ZCode) |
 | :--- | :--- | :--- | :--- |
-| Milestone | M0 — ✅ done | F0 — 🟨 scaffold done, static export GREEN | D0 — 🟨 scaffold done, build pending Rust toolchain |
+| Milestone | M0–M6 — ✅ functionally delivered (core loop) | F0–F4 — ✅ delivered (9 routes) | D0–D1 — ✅ delivered · D2 — 🟨 installer built, unsigned · D3 — ⬜ not started |
 | Contract version | 1 | 1 | — |
-| Last OpenAPI snapshot | openapi-M0.json (verified snapshot) | — | — |
-| Live endpoints | 26 routes (GET /health, /api/v1/*, /ws/telemetry, /internal/shutdown) | renders /health against contract | stub handshake (port 8000) |
-| Blockers | none | — | Rust toolchain not installed on build box |
+| Last OpenAPI snapshot | openapi-M0.json (committed snapshot) | — | — |
+| Live endpoints | 26 contract routes + `/ws/telemetry` live; crawler on 5-min interval, 50 companies/day cap, DB-backed settings | 9 routes, static export GREEN (`frontend/out`, built 29 Nov) | real PyInstaller sidecar (`backend/packaging/dist/autojob-core`, onedir, ~380 MB) preferred over the stub; `AUTOJOB_READY` handshake + exit-kill verified |
+| Build / tests | 88 passed / 1 skipped (2026-12-12; Playwright Chromium installed) | static export GREEN — v5 shell, collapsible sidebar, all screens real | cargo build GREEN (debug) |
+| Live DB (2026-12-12) | 9,865 jobs · 3,385 scored (avg 79.7, max 97) · 4,832 skipped · 1,646 filtered_out · 1 applied · 1 ready_to_apply · 2 tailored resumes | — | — |
+| Applications | 1 SUBMITTED (`MOCK-ATS-2026-0001`, screenshot saved, 5 QA audit rows, 130 s) + 5 FAILED from the 29 Nov debugging session (`#step-screening` timeouts, since fixed) | — | — |
+| Blockers | no LLM API key in the OS keyring (matcher/tailor run deterministic/degraded); only the mock ATS has been exercised | — | installer built but unsigned (no certificate); no updater manifest, no CI; CSP still `null` (decision D26) |
 
 ## Milestone board
 
 | Milestone | Owner | Status | Gate |
 | :--- | :--- | :--- | :--- |
-| M0 / F0 / D0 — scaffold + contract v1 + shell skeleton | both | ⬜ | Gate 0: Tauri window shows the Next.js UI; real sidecar handshake + token auth; `/health` in dashboard |
-| M1 / F1 — discovery + job feed | both | ⬜ | G1: crawl → score → inbox |
-| M2 / F2 — matching + artifacts | both | ⬜ | — |
-| M3 / F2 — tailoring UI | both | ⬜ | — |
-| M4 / F3 — applier + review/monitor | both | ⬜ | G2: Assisted run end-to-end (mock ATS) |
-| M5 / F4 — LinkedIn lane + gating | both | ⬜ | G3: feature complete |
-| M6 / F4 — hardening + analytics | both | ⬜ | G4: core release (web build) |
-| D1 — real sidecar in the shell | OpenCode + Gemini | ⬜ | Packaged Assisted run on mock ATS |
-| D2 — installer + updater + CI | OpenCode | ⬜ | Signed installer + updater manifest from CI |
+| M0 / F0 / D0 — scaffold + contract v1 + shell skeleton | both | ✅ | Gate 0: Tauri window shows the Next.js UI; real sidecar handshake + token auth; `/health` in dashboard |
+| M1 / F1 — discovery + job feed | both | ✅ | G1: crawl → score → inbox |
+| M2 / F2 — matching + artifacts | both | ✅ | — |
+| M3 / F2 — tailoring UI | both | ✅ | — |
+| M4 / F3 — applier + review/monitor | both | ✅ | G2: Assisted run end-to-end (mock ATS) — closed 29 Nov (`MOCK-ATS-2026-0001`) |
+| M5 / F4 — LinkedIn lane + gating | both | ✅ | G3: feature complete — LinkedIn lane intentionally disabled (`linkedin_opt_in: false`) |
+| M6 / F4 — hardening + analytics | both | ✅ | G4: core release (web build) — static export GREEN |
+| D1 — real sidecar in the shell | OpenCode + Gemini | ✅ | Packaged Assisted run on mock ATS |
+| D2 — installer + updater + CI | OpenCode | 🟨 | NSIS installer built (`JobSeeker_0.1.0_x64-setup.exe`, unsigned); updater manifest + CI still absent |
 | D3 — desktop polish + QA | OpenCode | ⬜ | G5: desktop GA, QA matrix green on a clean VM |
 
 Legend: ⬜ not started · 🟨 in progress · 🟦 in review · ✅ done · 🟥 blocked
@@ -210,3 +215,27 @@ QA auditor verdict was FAIL (4×P1, 8×P2) — all empirically reproduced, all f
 - Matcher poison-pill guard: 3 failed scoring attempts → job retired to `failed` (queue can't starve)
 **Wired:** Applications Export CSV button → live `/applications/export` endpoint; D2 NSIS bundle scaffold (icons + targets; signing cert still needs owner decision)
 **Milestone suite:** 88 passed / 1 skipped. Frontend build green.
+
+### 2026-12-12 — Status reconciliation + release packaging prep
+
+**Repo verified:** HEAD `07d6932` (29 Nov 2026), branch `main`, clean tree, in sync with `origin/main`. The two board tables above still read "M0 done / Rust toolchain missing" with every milestone ⬜; both are now rewritten to match the 29 Nov live proof.
+**Backend / live state:** FastAPI sidecar complete for the core loop — 26 contract routes + `/ws/telemetry`; crawler (Greenhouse/Lever/Ashby) live at a 5-minute interval with a 50-companies/day cap and DB-backed settings. DB: 9,865 jobs · 3,385 scored (avg 79.7, max 97) · 4,832 skipped · 1,646 filtered_out · 1 applied · 1 ready_to_apply · 2 tailored resumes. Applications: 1 SUBMITTED (receipt `MOCK-ATS-2026-0001`, screenshot saved, 5 QA audit rows, 130 s) + 5 FAILED runs from the 29 Nov debugging session (all `#step-screening` timeouts, since fixed).
+**Tests:** 88 passed / 1 skipped — the previously failing mock-ATS e2e test only needed the Playwright Chromium binary installed for the backend venv (fixed today).
+**Desktop / frontend:** Tauri 2 shell, splash → main; the real PyInstaller sidecar (`backend/packaging/dist/autojob-core`, onedir, ~380 MB) is preferred over the stub, `AUTOJOB_READY` handshake + exit-kill verified, cargo build GREEN (debug). Frontend: 9 routes, static export GREEN (`frontend/out`, built 29 Nov), v5 shell with collapsible sidebar, all screens real.
+**D2 in progress:** NSIS bundle target configured in `tauri.conf.json`, but no release build has been produced yet and there is no code-signing certificate (`certificateThumbprint: null`); no updater manifest and no CI pipeline. D3 not started.
+**Owner actions:** LLM API key in the OS keyring (matcher/tailor currently deterministic/degraded) · real onboarding (profile is still the seeded test profile "Ada Lovelace") · first live ATS application (only the mock ATS has been exercised end-to-end) · LinkedIn lane stays off (`linkedin_opt_in: false`) until opt-in · CSP decision D26 (still `null`) · code-signing certificate undecided.
+
+### 2026-12-12 — D2: Windows installer built, installed and verified
+
+**Installer:** `desktop/src-tauri/target/release/bundle/nsis/JobSeeker_0.1.0_x64-setup.exe` — 144.89 MiB (151,929,521 bytes) · SHA256 `531D685EA57941BFD20BD7C7D469BC2D03FB61D8593ABA67A8888A3987D4241E` · unsigned.
+**Payload:** `jobseeker.exe` (release shell, UI embedded) + `autojob-core/` (PyInstaller one-folder sidecar, 3,089 files incl. `typst`, `playwright`, `alembic`, `templates/`, `fixtures/`) + `uninstall.exe`. Installs per-user to `%LOCALAPPDATA%\JobSeeker`.
+**Verified:** silent install to a temp dir (exit 0, expected layout) → installed sidecar handshake `AUTOJOB_READY`, `/api/v1/health` 200, schema created from bundled Alembic on an empty data dir → silent uninstall (exit 0, directory removed).
+**Packaging fixes found while building (all would have broken a clean-machine install):**
+- `beforeBuildCommand`/`frontendDist` pointed at `desktop/frontend` (nonexistent) — now `../frontend` (commands run in `desktop/`) and `../../frontend/out` (config-relative).
+- `app/cli.py` imported `app.main` before setting `AUTOJOB_DATA_DIR`, so `--data-dir` was ignored and the settings singleton bound to cwd — imports reordered; `--data-dir` now honoured.
+- Nothing ever created the schema: added `app/runtime/migrate.py` (bundled Alembic `upgrade head`, run at sidecar boot before the app starts).
+- `db_path` / `browser_profile` / `output_dir` were cwd-relative and `templates/` + `fixtures/` were not bundled (crawler had no company registry) — paths now anchor to the data dir and `resource_root()` (`sys._MEIPASS` when frozen), and the spec ships `fixtures/` + Alembic submodules.
+- Shell: added `default-run = "jobseeker"` (Tauri could not choose between two Rust targets), 20 s handshake timeout, OS-assigned port, `--parent-pid` watchdog, writable `%LOCALAPPDATA%\JobSeeker\data`, and sidecar lookup across bundle locations.
+- Added `scripts/package.ps1` (sidecar → resources → export → NSIS) and `desktop/package.json`; bundled resources are gitignored.
+**Tests:** 88 passed / 1 skipped (backend); frontend static export green (9 routes + 404).
+**Still open for D2:** code-signing certificate, updater manifest, CI release pipeline.

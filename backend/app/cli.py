@@ -1,8 +1,8 @@
 """Desktop sidecar CLI entrypoint for JobSeeker (§4.1).
 
-Parses CLI arguments, binds an OS-assigned port (when port 0), generates
-per-launch bearer token, starts parent PID watchdog, emits AUTOJOB_READY handshake,
-and runs uvicorn server.
+Parses CLI arguments, binds an OS-assigned port (when port 0), generates a
+per-launch bearer token, applies pending database migrations, starts the parent
+PID watchdog, emits the AUTOJOB_READY handshake, and runs the uvicorn server.
 """
 
 from __future__ import annotations
@@ -11,13 +11,10 @@ import asyncio
 import os
 import socket
 import sys
+
 import uvicorn
 
-from app.main import create_app
 from app.runtime.args import parse_args
-from app.runtime.handshake import emit_handshake
-from app.runtime.token import generate_token
-from app.runtime.watchdog import start_watchdog
 
 
 def find_free_port() -> int:
@@ -34,6 +31,13 @@ def main():
     if port == 0:
         port = find_free_port()
 
+    # Import runtime modules only after the environment is configured:
+    # app.config builds its settings singleton at import time, so the data
+    # directory must be in the environment before anything imports it.
+    from app.runtime.handshake import emit_handshake
+    from app.runtime.token import generate_token
+    from app.runtime.watchdog import start_watchdog
+
     # Generate per-launch bearer token
     token = generate_token()
 
@@ -45,7 +49,19 @@ def main():
     os.environ["AUTOJOB_TOKEN"] = token
     os.environ["AUTOJOB_ENFORCE_TOKEN"] = "true"
 
+    # Fresh installs start with an empty data directory — create the schema
+    # before any route can touch the database.
+    from app.runtime.migrate import run_migrations
+
+    try:
+        run_migrations()
+    except Exception as exc:  # pragma: no cover - startup failure path
+        sys.stderr.write(f"Sidecar migration failed: {exc}\n")
+        sys.exit(1)
+
     # Create app configured with token & port security
+    from app.main import create_app
+
     app_instance = create_app(token=token, port=port, enforce_token=True)
 
     config = uvicorn.Config(
