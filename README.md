@@ -63,9 +63,7 @@ cd backend && uvicorn app.main:app   # http://127.0.0.1:8000
 - ✅ Fixtures & QA: mock ATS (3-state), company registry (115 companies verified), manifest, contract examples, 30-JD corpus, GH/Lever/Ashby/LinkedIn/CAPTCHA fixtures, parity + QA audit passes
 
 **PENDING**
-- ⏳ D2 installer: NSIS bundle target configured in `tauri.conf.json`, but **no release build produced yet** — the installer asset does not exist
-- ⏳ Code signing: no certificate decided (`certificateThumbprint: null`)
-- ⏳ Updater manifest + CI release pipeline (neither exists)
+- ⏳ D2 remainder: code signing (`certificateThumbprint: null`), updater manifest, CI release pipeline (installer itself now built + published)
 - ⏳ D3 desktop polish + clean-VM QA matrix (not started)
 - ⏳ LLM API key in the OS keyring — matcher/tailor currently run deterministic/degraded
 - ⏳ Real onboarding — profile is still the seeded test profile "Ada Lovelace"
@@ -74,6 +72,9 @@ cd backend && uvicorn app.main:app   # http://127.0.0.1:8000
 - ⏳ LinkedIn lane enablement — intentionally disabled (`linkedin_opt_in: false`) pending owner opt-in
 
 **LATEST (2026-12-12 status reconciliation)**
+- ✅ **v0.1.0 Windows installer published** — https://github.com/AryanSingh2k4/Job-Seeker/releases/tag/v0.1.0 · `JobSeeker_0.1.0_x64-setup.exe` · 144.89 MiB · SHA256 `531D685E…4241E` · unsigned
+- ✅ Installer verified: silent install → layout ok → installed sidecar handshake + `/api/v1/health` 200 + fresh schema → silent uninstall clean; release `jobseeker.exe` GUI launch spawns the sidecar and creates `%LOCALAPPDATA%\JobSeeker\data`
+- ✅ Packaging fixes: frontend path config, `--data-dir` honoured, first-run Alembic migrations, bundled `fixtures/` + `templates/` + `typst`, handshake timeout, `default-run`
 - ✅ Full pipeline proven live on 29 Nov 2026: profile → deterministic tailor (fact-check passed) → Typst PDF → visible Chrome → mock ATS filled → PAUSED_FOR_REVIEW → human approve → SUBMITTED
 - ✅ Repo verified: HEAD `07d6932`, branch `main`, clean tree, in sync with `origin/main`
 - ✅ The 5 FAILED runs from 29 Nov were all `#step-screening` timeouts — since fixed (only the mock ATS run has been submitted since)

@@ -238,4 +238,6 @@ QA auditor verdict was FAIL (4×P1, 8×P2) — all empirically reproduced, all f
 - Shell: added `default-run = "jobseeker"` (Tauri could not choose between two Rust targets), 20 s handshake timeout, OS-assigned port, `--parent-pid` watchdog, writable `%LOCALAPPDATA%\JobSeeker\data`, and sidecar lookup across bundle locations.
 - Added `scripts/package.ps1` (sidecar → resources → export → NSIS) and `desktop/package.json`; bundled resources are gitignored.
 **Tests:** 88 passed / 1 skipped (backend); frontend static export green (9 routes + 404).
+**Release:** published at https://github.com/AryanSingh2k4/Job-Seeker/releases/tag/v0.1.0 (asset digest matches the local SHA256); `/releases/latest` 302 → v0.1.0, so the marketing site's download button resolves.
+**GUI launch verified:** release `jobseeker.exe` opens window "JobSeeker", spawns the real `autojob-core.exe` child, creates `%LOCALAPPDATA%\JobSeeker\data\autojob.db`; closing the window exits the shell and kills the sidecar (no orphan).
 **Still open for D2:** code-signing certificate, updater manifest, CI release pipeline.
