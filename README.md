@@ -1,5 +1,15 @@
 # JobSeeker
 
+## Native Rust desktop app
+
+Run `cargo run --locked` from the repository root with stable Rust and a C compiler.
+Use `cargo test --locked` for offline fixture tests once dependencies are cached.
+The native app embeds the board registry and SQLite schema. It runs independently
+of Node, Python and the Tauri sidecar. See the [native guide](docs/NATIVE.md)
+for data locations, verification, and the remaining migration work.
+
+## Original Tauri and Python app
+
 Local, single-user job-application desktop app. Product name: **JobSeeker** (repo codename: `Auto-Job`). *"Apply with proof."*
 
 A private Tauri 2 desktop app that finds jobs, scores them against your **verified** resume, builds truthful tailored resumes/cover letters, fills application forms in a **visible automation browser**, and stops before Submit so you make the final call. No cloud, no accounts, no extension.
