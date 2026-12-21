@@ -1,5 +1,7 @@
+use crate::{val, Form};
+use anyhow::Context;
 use anyhow::{ensure, Result};
-use eframe::egui::{self, Ui};
+use maud::{html, Markup};
 use rusqlite::{params_from_iter, types::Value, Connection};
 use uuid::Uuid;
 
@@ -65,7 +67,6 @@ pub struct Editor {
     owner: String,
     id: Option<String>,
     fields: Vec<Field>,
-    confirm: bool,
 }
 impl Editor {
     fn load(db: &Connection, s: Section, owner: &str, id: Option<String>) -> Result<Self> {
@@ -108,7 +109,6 @@ impl Editor {
             owner: owner.into(),
             id,
             fields,
-            confirm: false,
         })
     }
     fn save(&self, db: &Connection) -> Result<()> {
@@ -167,113 +167,129 @@ impl Editor {
         );
         Ok(())
     }
-    fn form(&mut self, ui: &mut Ui, db: &Connection) -> Result<bool> {
-        ui.heading(self.section.table.replace('_', " "));
-        egui::Grid::new("record").show(ui, |ui| {
-            for f in &mut self.fields {
-                ui.label(f.name.replace('_', " "));
-                if f.kind == "BOOLEAN" {
-                    let mut checked = f.value == "1";
-                    ui.checkbox(&mut checked, "Yes");
-                    f.value = (checked as u8).to_string();
-                } else {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut f.value).min_size(egui::vec2(255., 24.)),
-                    );
-                    if f.kind == "JSON" {
-                        ui.small(r#"List like ["Rust","SQL"]"#);
-                    }
-                }
-                ui.end_row();
-            }
-        });
-        if ui.button("Save record").clicked() {
-            self.save(db)?;
-            return Ok(true);
+
+    fn markup(&self) -> Markup {
+        html! {
+        form.grid data-action="record"{
+        input type="hidden" name="table" value=(self.section.table);
+        input type="hidden" name="owner" value=(self.owner);
+        input type="hidden" name="id" value=(self.id.as_deref().unwrap_or(""));
+        @for field in &self.fields {
+        label{(field.name.replace('_'," "))
+        @if field.kind=="BOOLEAN"{
+        input type="checkbox" name=(field.name) value="1" checked[field.value=="1"];
+        }@else if field.kind=="JSON"{
+        input name=(field.name) value=(field.value) required;small{"List of strings, e.g. [\"Rust\", \"SQL\"]"}
+        }@else if field.kind=="TEXT"{
+        textarea name=(field.name) rows="2"{(field.value)}
+        }@else{
+        input name=(field.name) value=(field.value) required[field.required && field.name!="action_verb"];
         }
-        if ui.button("Cancel").clicked() {
-            return Ok(true);
         }
-        if let Some(id) = self
-            .id
-            .as_ref()
-            .filter(|_| self.section.table != "candidate_profiles")
+        }
+        div.actions{button.primary{"Save record"}
+        @if self.id.is_some()&&self.section.table!=ADVANCED.table{
+        button.danger type="submit" data-command="delete" formnovalidate data-confirm="Delete this record and any linked bullets?"{"Delete"}
+        }}
+        }
+        }
+    }
+}
+pub fn update(db: &Connection, f: &Form, delete: bool) -> Result<()> {
+    let profile = crate::store::Profile::load(db)?;
+    ensure!(!profile.id.is_empty(), "Save a profile first");
+    let owner = val(f, "owner");
+    let table = val(f, "table");
+    let section = if table == "experience_bullets" {
+        if db
+            .prepare("SELECT 1 FROM work_experiences WHERE id=? AND candidate_id=?")?
+            .exists([owner, &profile.id])?
         {
-            ui.checkbox(&mut self.confirm, "Delete this record and its bullets");
-            if self.confirm && ui.button("Confirm deletion").clicked() {
-                db.execute(
+            bullets("experience_id")
+        } else {
+            ensure!(
+                db.prepare("SELECT 1 FROM projects WHERE id=? AND candidate_id=?")?
+                    .exists([owner, &profile.id])?,
+                "Invalid parent"
+            );
+            bullets("project_id")
+        }
+    } else {
+        ensure!(owner == profile.id, "Invalid profile");
+        SECTIONS
+            .into_iter()
+            .chain([ADVANCED])
+            .find(|s| s.table == table)
+            .context("Invalid section")?
+    };
+    let id = val(f, "id");
+    ensure!(
+        table != ADVANCED.table || (!delete && id == owner),
+        "Invalid operation"
+    );
+    if delete {
+        ensure!(
+            !id.is_empty()
+                && db.execute(
                     &format!(
                         "DELETE FROM {} WHERE id=? AND {}=?",
-                        self.section.table, self.section.owner
+                        section.table, section.owner
                     ),
-                    [id, &self.owner],
-                )?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-pub fn show(ui: &mut Ui, db: &Connection, owner: &str, editor: &mut Option<Editor>) -> Result<()> {
-    if let Some(edit) = editor {
-        if edit.form(ui, db)? {
-            *editor = None
-        }
+                    [id, owner]
+                )? == 1,
+            "Record missing"
+        );
         return Ok(());
     }
-    if ui
-        .button("Edit citizenship, salary and notice period")
-        .clicked()
-    {
-        *editor = Some(Editor::load(db, ADVANCED, owner, Some(owner.into()))?);
+    let mut editor = Editor::load(db, section, owner, (!id.is_empty()).then(|| id.to_owned()))?;
+    for field in &mut editor.fields {
+        field.value = if field.kind == "BOOLEAN" {
+            if f.contains_key(field.name) {
+                "1"
+            } else {
+                "0"
+            }
+        } else {
+            val(f, field.name)
+        }
+        .to_owned();
     }
-    for s in SECTIONS {
-        ui.collapsing(s.table.replace('_', " "), |ui| {
-            list(ui, db, s, owner, editor)
-        })
-        .body_returned
-        .transpose()?;
-    }
-    Ok(())
+    editor.save(db)
 }
-fn list(
-    ui: &mut Ui,
-    db: &Connection,
-    s: Section,
-    owner: &str,
-    editor: &mut Option<Editor>,
-) -> Result<()> {
+pub fn show(db: &Connection, owner: &str) -> Result<Markup> {
+    Ok(html! {
+    details.card{summary{"Citizenship, salary and notice period"}(Editor::load(db,ADVANCED,owner,Some(owner.into()))?.markup())}
+    @for s in SECTIONS{
+    details.card{summary{(s.table.replace('_'," "))}(list(db,s,owner)?)}
+    }
+    })
+}
+fn list(db: &Connection, s: Section, owner: &str) -> Result<Markup> {
     let label = s.fields.split_whitespace().next().unwrap();
     let mut stmt = db.prepare(&format!(
         "SELECT id,{label} FROM {} WHERE {}=? ORDER BY rowid",
         s.table, s.owner
     ))?;
     let mut rows = stmt.query([owner])?;
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let text: String = row.get(1)?;
-        ui.push_id(&id, |ui| -> Result<()> {
-            if ui.button(format!("Edit   {text}")).clicked() {
-                *editor = Some(Editor::load(db, s, owner, Some(id.clone()))?);
+    let mut out = String::new();
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        let title: String = r.get(1)?;
+        out.push_str(
+            &html! {
+            details{summary{(title)}(Editor::load(db,s,owner,Some(id.clone()))?.markup())
+            @if matches!(s.table,"projects"|"work_experiences"){
+            h3{"Bullets"}
+            (list(db,bullets(if s.table=="projects"{"project_id"}else{"experience_id"}),&id)?)
             }
-            if matches!(s.table, "work_experiences" | "projects") {
-                let parent = if s.table == "projects" {
-                    "project_id"
-                } else {
-                    "experience_id"
-                };
-                ui.collapsing("Bullets", |ui| list(ui, db, bullets(parent), &id, editor))
-                    .body_returned
-                    .transpose()?;
             }
-            Ok(())
-        })
-        .inner?;
+            }
+            .into_string(),
+        );
     }
-    if ui.button("Add record").clicked() {
-        *editor = Some(Editor::load(db, s, owner, None)?);
-    }
-    Ok(())
+    Ok(
+        html! {(maud::PreEscaped(out)) details{summary{"+ Add record"}(Editor::load(db,s,owner,None)?.markup())}},
+    )
 }
 #[cfg(test)]
 mod tests {

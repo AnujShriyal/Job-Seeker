@@ -1,38 +1,48 @@
-# JobSeeker native desktop
+# Tauri 2 desktop guide
 
-The root Cargo package builds a local eframe application with bundled SQLite. Its UI, board clients, scheduling and storage are Rust. It runs without a local HTTP server. The original desktop, frontend, backend, fixtures and packaging scripts remain available.
+## Architecture
 
-## Build and run
+The `jobseeker` binary hosts one local WebView. Its Rust commands render escaped Maud HTML, mutate SQLite state, and extract text from user-selected files. A small JavaScript bridge handles forms, keyboard shortcuts, dialogs, navigation and Tauri events. The WebView has no generic filesystem or shell commands. Rust owns the board clients and optional worker connection.
 
-Use stable Rust with the native compiler tools for your OS. On Windows, the MSVC toolchain needs Visual Studio C++ build tools and the Windows SDK. On Linux, use a graphical session with OpenGL and X11 or Wayland.
+The default Cargo feature embeds `desktop/ui`. Rebuild after changing those files. Run `cargo run --locked -p jobseeker` from the repository root. Use `cargo fmt --all -- --check` and `cargo test --workspace --locked` to check the workspace.
+
+## Upgrading and choosing data
+
+Close the old app and back up your data before trying the migration. Windows uses `%LOCALAPPDATA%` as the base directory. Other systems use `$HOME` if `LOCALAPPDATA` is unset.
+
+- The desktop selects `JobSeekerNative/data/autojob.db` if the previous Rust app created it. Otherwise it uses `JobSeeker/data/autojob.db`, the original Windows desktop location.
+- If both exist, the native database takes precedence. The application leaves the other database alone. It never merges records between databases.
+- `AUTOJOB_DATA_DIR` selects a directory, and `AUTOJOB_DB_PATH` selects a filename within it or an absolute database path. Settings shows the active path.
+- A fresh database uses the schema in `src/schema.sql`. Existing databases must contain Alembic revision `3a832ea95481`. Opening the database enables foreign keys and WAL and adds the native discovery ledger if missing.
+- Settings creates SQLite backups beside the database. These contain personal information. Back up external résumé PDFs and screenshots separately. To restore, close the application and point `AUTOJOB_DB_PATH` at a working copy of the backup.
+
+To test without your existing data, open a new PowerShell session at the root and run
 
 ```powershell
-cargo test --locked
-cargo run --locked
-cargo build --release --locked
+$env:AUTOJOB_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$env:AUTOJOB_DB_PATH = "autojob.db"
+cargo run --locked -p jobseeker
 ```
 
-A native Windows release build produces `target\release\jobseeker-native.exe`. The separately cross-compiled `target\jobseeker-native.exe` in this working directory is an unsigned x64 development build. Windows Application Control blocked its launch on the development machine. Use a build approved for your environment. The legacy installer still packages the original app.
+## Everyday use
 
-## First run
+1. Complete the first seven Profile fields. You can extract text from a text-based PDF or UTF-8 file up to 5 MB into the editable summary. Review it before saving. There is no OCR or automatic verification. Add education, skills, projects, jobs, bullets, certifications and answers in their own sections. List fields take JSON string arrays.
+2. Review the 115 bundled companies in Settings. Enter a company and its provider-specific token to add or update a board. The registry combines overrides with the bundled companies.
+3. Select Discover jobs to check Greenhouse, Lever and Ashby. Scheduling is off initially. The default daily limit is 50 companies, including failed or empty requests. A sweep may use the full allowance. Each company gets one slot per local calendar day and previously unchecked boards go first.
+4. Filter Jobs by title, company, location, stage, board, score or remote status. Shortlisting moves a role to Review. After applying yourself, use Record manual application. That action only writes a history entry.
+5. Applications shows history, answers, audit timelines, and available PNG screenshots. Review shows pending approvals. Runs shows audit events. The app checks SQLite for committed changes every three seconds. Discovery also emits native start and finish events. CSV export writes beside the database.
+6. Use Ctrl+K or Cmd+K for quick actions. Theme choice is stored locally.
 
-1. Save your contact and work authorization details on Profile. Expand the sections to add résumé records. List fields take JSON arrays of strings. Verify bullets individually.
-2. In Settings, enable the companies you want or add a provider's board token. The bundled registry contains 115 companies. Discovery sends public board requests only when you run it or enable the schedule. It does not send profile data to the boards.
-3. Choose Discover jobs. Each company uses one daily slot even if its board is empty or fails. The default limit is 50 per local calendar day. Previously unvisited companies go first. Each scheduled pass can consume the entire remaining allowance. The interval controls checks while the app is open.
-4. Search Jobs and shortlist a role to see it in Review. Open the HTTPS posting to apply yourself. After submitting independently, expand Record a manual application to log it locally. No Rust action submits forms.
-5. Use Applications to inspect history and export CSV. Runs shows audit events. Backups and exports appear beside the database. Treat them as private.
+## Optional partner service
 
-## Data and integration
+The default desktop does not spawn a sidecar. Matching, tailoring, browser automation and assisted submission remain separate. To enable the adapter, run a compatible authenticated worker using the same SQLite file. Set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and secret. Keep the secret out of source control. Configure only one discovery scheduler.
 
-Windows defaults to `%LOCALAPPDATA%\JobSeekerNative\data\autojob.db`. Linux defaults to `$HOME/JobSeekerNative/data/autojob.db`. Set `AUTOJOB_DATA_DIR` to choose another directory or `AUTOJOB_DB_PATH` to choose the database file. Relative database paths resolve inside the data directory.
+Rust sends authenticated requests to fixed endpoints on 127.0.0.1. It does not send the token to the WebView. The Runs screen exposes browser status, launch and close controls. Jobs can request tailoring and assisted form filling. Approval and abort are available for paused runs. Approval can submit a real application. The worker controls the actual result, application limits and automation behavior. Existing model and opt-in settings are preserved. Manage provider keys and model configuration through the partner service.
 
-The schema follows Alembic revision `3a832ea95481` with an additional `native_visits` table. The native app writes to any database you select. To try existing data, first close the old app and point the native app at a separate SQLite backup. Avoid running both schedulers against the same data. Keep the original until you have checked the copy. The native reader accepts both JSON objects and the original encoded settings strings. The first candidate profile is used.
+The desktop displays persisted activity and reads attachments within the database directory tree. PDF previews show extracted text. Transient worker WebSocket frames and external attachment paths are not displayed.
 
-The integration boundary is SQLite. The app reads existing match scores, application history, answers and audit logs. Jobs enter as `discovered` or `filtered_out`. Shortlisting sets `ready_to_apply`. This build does not launch the partner's matcher, LLM, browser automation or application workers. There is no HTTP or WebSocket compatibility layer.
+## Windows distribution
 
-## Migration coverage
+Use `scripts/package.ps1 -NoBundle` for a release executable or `scripts/package.ps1` for an NSIS installer with the Cargo Tauri 2 CLI installed. The workspace output is under `target/release`. The installer configuration uses WebView2 and has no bundled Python service or frontend build step. Signing and updates require separate release configuration.
 
-- Rust replaces dashboard navigation, manual onboarding and résumé editing, job discovery and filtering, review, history, basic statistics, audit browsing, backups and CSV export.
-- The source list and crawler share one registry. Custom board tokens survive edits. The daily cap uses atomic reservations. Job decisions check for stale data and active applications before writing. CSV output escapes common spreadsheet formula prefixes.
-- Remaining gaps include résumé file import, full legacy search and crawler parity (including semantic duplicate detection and salary filtering), live telemetry, artifact and screenshot previews, some settings, installer signing and update delivery. Existing ML and automation code is unchanged.
-- The tests exercise the SQLite schema, re-opening backups, profile and résumé records, all seven screens in a headless egui context, board parsing, caps, duplicate URLs, job decisions and CSV export. They do not exercise live employers, production user data or application submission.
+An x64 GNU cross-build needs the matching `WebView2Loader.dll` next to `jobseeker.exe`. Keep the two files together and use an approved Windows environment.

@@ -1,59 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "JobSeeker",
-  "mainBinaryName": "jobseeker",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "identifier": "com.jobseeker.desktop",
-  "build": {
-    "beforeDevCommand": "npm --prefix ../frontend run dev",
-    "devUrl": "http://localhost:3000",
-    "beforeBuildCommand": "npm --prefix ../frontend run build",
-    "frontendDist": "../../frontend/out"
-  },
+  "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "label": "splash",
-        "title": "Starting JobSeeker…",
-        "width": 420,
-        "height": 200,
-        "resizable": false,
-        "decorations": false,
-        "center": true,
-        "visible": true
-      },
-      {
-        "label": "main",
-        "title": "JobSeeker",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 1024,
-        "minHeight": 640,
-        "center": true,
-        "visible": false
-      }
-    ],
-    "security": {
-      "csp": null
-    }
+    "windows": [{ "label": "main", "title": "JobSeeker", "width": 1240, "height": 800, "minWidth": 880, "minHeight": 600, "center": true }],
+    "security": { "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'" }
   },
   "bundle": {
-    "active": true,
-    "targets": [
-      "nsis"
-    ],
-    "icon": [
-      "icons/icon.ico"
-    ],
-    "resources": {
-      "resources/": ""
-    },
-    "windows": {
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper"
-      },
-      "certificateThumbprint": null
-    }
+    "active": true, "targets": ["nsis"],
+    "icon": ["icons/icon.ico","icons/icon.png"],
+    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
   }
 }

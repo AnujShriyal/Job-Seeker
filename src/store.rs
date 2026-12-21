@@ -131,16 +131,18 @@ pub struct Job {
     pub location: String,
     pub status: String,
     pub score: Option<f64>,
-    pub url: String,
+
     pub source: String,
     pub date: String,
 }
 pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
-    let mut s=db.prepare("SELECT id,title,company,location,status,match_score,application_url,source,date_discovered FROM jobs
+    let mut s = db.prepare(
+        "SELECT id,title,company,location,status,match_score,source,date_discovered FROM jobs
  WHERE (?1='' OR instr(lower(company||' '||title||' '||location),lower(?1))>0)
  AND (?2='' OR status=?2) AND (NOT ?3 OR workplace_type='remote')
  AND (?4='' OR source=?4) AND (?5=0 OR match_score>=?5)
- ORDER BY CASE WHEN NOT ?6 THEN match_score END DESC,date_discovered DESC,id LIMIT 26 OFFSET ?7")?;
+ ORDER BY CASE WHEN NOT ?6 THEN match_score END DESC,date_discovered DESC,id LIMIT 26 OFFSET ?7",
+    )?;
     let rows = s.query_map(
         params![
             f.search,
@@ -159,9 +161,9 @@ pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
                 location: r.get(3)?,
                 status: r.get(4)?,
                 score: r.get(5)?,
-                url: r.get(6)?,
-                source: r.get(7)?,
-                date: r.get(8)?,
+
+                source: r.get(6)?,
+                date: r.get(7)?,
             })
         },
     )?;
@@ -176,7 +178,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
         "Invalid action"
     );
     let tx = db.transaction()?;
-    ensure!(tx.execute("UPDATE jobs SET status=? WHERE id=? AND status=? AND status NOT IN ('applied','applying','tailoring') AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED'))",params![new,id,old])?==1,"Job changed or has an active or submitted application");
+    ensure!(tx.execute("UPDATE jobs SET status=? WHERE id=? AND status=? AND status NOT IN ('applied','applying','tailoring') AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED'))",params![new,id,old])?==1,"Job changed or has an active or submitted application");
     if new == "applied" {
         tx.execute("INSERT INTO applications(id,job_id,platform,submission_mode,status,completed_at,duration_seconds) SELECT ?,id,source,'MANUAL','APPLIED',CURRENT_TIMESTAMP,0 FROM jobs WHERE id=?",params![Uuid::new_v4().to_string(),id])?;
     }
