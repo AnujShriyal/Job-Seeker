@@ -1,206 +1,125 @@
-//! JobSeeker — Tauri 2 desktop shell.
-//!
-//! Boot sequence per DESKTOP_PACKAGING_SPEC.md §3.1:
-//!   1. splash window is visible immediately (tauri.conf.json),
-//!   2. spawn the bundled sidecar (`autojob-core.exe`, stub fallback in D0),
-//!   3. read the one-line `AUTOJOB_READY {json}` stdout handshake (20 s timeout),
-//!   4. show the main window (loads the Next.js export), close the splash,
-//!   5. the frontend fetches port+token via the `get_bootstrap` IPC command.
-//!
-//! Still tracked in docs/STATUS.md: async spawn with a retry screen,
-//! supervision/restart, single-instance guard, locked CSP (D26).
-
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use serde::Serialize;
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
-use tauri::Manager;
+use jobseeker_core::{self as core, Form};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::Duration,
+};
+use tauri::{Emitter, Manager, State};
 
-/// How long the shell waits for the sidecar's `AUTOJOB_READY` line.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
-
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-struct Bootstrap {
-    port: u16,
-    token: String,
-    pid: u32,
-    version: String,
+enum Task {
+    Discover,
+    Reconfigure,
+}
+struct Desktop {
+    db: PathBuf,
+    tx: mpsc::Sender<Task>,
+    busy: Arc<AtomicBool>,
 }
 
-struct SidecarState {
-    bootstrap: Mutex<Option<Bootstrap>>,
+impl Desktop {
+    fn start(app: tauri::AppHandle, db: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let busy = Arc::new(AtomicBool::new(false));
+        let state = Self {
+            db: db.clone(),
+            tx,
+            busy: busy.clone(),
+        };
+        let monitor_path = db.clone();
+        let updates = app.clone();
+        std::thread::spawn(move || {
+            if let Ok(mut changed) = core::activity_monitor(&monitor_path) {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3));
+                    if changed().unwrap_or(false) {
+                        let _ = updates.emit("activity-changed", ());
+                    }
+                }
+            }
+        });
+
+        std::thread::spawn(move || {
+            let mut initial = true;
+            loop {
+                let (automatic, mins) = core::schedule(&db).unwrap_or((false, 5));
+                let wait = if automatic && initial {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(mins * 60)
+                };
+                initial = false;
+                match rx.recv_timeout(wait) {
+                    Ok(Task::Reconfigure) => {
+                        initial = true;
+                        continue;
+                    }
+                    Ok(Task::Discover) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !automatic || busy.swap(true, Ordering::AcqRel) {
+                            continue;
+                        }
+                    }
+                }
+                let handle = &app;
+                let _ = handle.emit("discovery-started", ());
+                let result =
+                    core::discover(&db).unwrap_or_else(|e| format!("Discovery failed: {e:#}"));
+                busy.store(false, Ordering::Release);
+                let _ = handle.emit("discovery-finished", result);
+            }
+        });
+        state
+    }
 }
 
-/// The spawned sidecar process, kept in a global so the RunEvent::Exit hook
-/// can kill it (no orphaned backends — DESKTOP_PACKAGING_SPEC.md §3.3).
-static SIDECAR_CHILD: Mutex<Option<Child>> = Mutex::new(None);
-
+async fn blocking(
+    f: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
 #[tauri::command]
-fn get_bootstrap(state: tauri::State<SidecarState>) -> Result<Bootstrap, String> {
-    state
-        .bootstrap
-        .lock()
-        .expect("sidecar state poisoned")
-        .clone()
-        .ok_or_else(|| "sidecar not ready".to_string())
+async fn screen(state: State<'_, Desktop>, page: String, params: Form) -> Result<String, String> {
+    let path = state.db.clone();
+    blocking(move || core::render(&path, &page, &params)).await
 }
-
-fn kill_sidecar() {
-    if let Ok(mut guard) = SIDECAR_CHILD.lock() {
-        if let Some(child) = guard.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+#[tauri::command]
+async fn change(state: State<'_, Desktop>, action: String, fields: Form) -> Result<String, String> {
+    if action == "discover" {
+        if state.busy.swap(true, Ordering::AcqRel) {
+            return Err("Discovery already running".into());
         }
-        *guard = None;
+        state.tx.send(Task::Discover).map_err(|e| e.to_string())?;
+        return Ok("Checking company boards…".into());
     }
-}
-
-/// Writable per-user data directory. The installer lives under Program Files,
-/// so the sidecar must never fall back to a `./data` directory next to the exe.
-fn app_data_dir() -> std::path::PathBuf {
-    if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        let dir = std::path::PathBuf::from(base).join("JobSeeker").join("data");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            return dir;
-        }
+    let path = state.db.clone();
+    let reconfigure = action == "settings";
+    let result = blocking(move || core::mutate(&path, &action, &fields)).await?;
+    if reconfigure {
+        let _ = state.tx.send(Task::Reconfigure);
     }
-    std::path::PathBuf::from("./data")
+    Ok(result)
 }
-
-/// Resolve the sidecar binary: `JOBSEEKER_SIDECAR_PATH` env override first,
-/// then the bundled sidecar (resource folder or next to the shell binary),
-/// and finally the Week-0 stub built alongside this app.
-fn sidecar_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("JOBSEEKER_SIDECAR_PATH") {
-        let path = std::path::PathBuf::from(p);
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let (real, stub) = if cfg!(windows) {
-        ("autojob-core.exe", "autojob-core-stub.exe")
-    } else {
-        ("autojob-core", "autojob-core-stub")
-    };
-    let candidates = [
-        dir.join(real),
-        dir.join("autojob-core").join(real),
-        dir.join("resources").join("autojob-core").join(real),
-        dir.join("resources").join("autojob-core").join("autojob-core").join(real),
-        dir.join(stub),
-    ];
-    candidates.into_iter().find(|path| path.exists())
+#[tauri::command]
+async fn import_resume(encoded: String) -> Result<String, String> {
+    blocking(move || core::import_text(&encoded)).await
 }
-
-/// Spawn the sidecar and read the `AUTOJOB_READY {json}` handshake line.
-fn spawn_sidecar() -> Result<Bootstrap, String> {
-    let path = sidecar_path().ok_or("sidecar binary not found (build the workspace: cargo build)")?;
-    let data_dir = app_data_dir();
-    let mut child = Command::new(&path)
-        .arg("--port")
-        .arg("0")
-        .arg("--data-dir")
-        .arg(&data_dir)
-        .arg("--parent-pid")
-        .arg(std::process::id().to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("failed to spawn {}: {e}", path.display()))?;
-
-    let stdout = match child.stdout.take() {
-        Some(stdout) => stdout,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("sidecar stdout unavailable".to_string());
-        }
-    };
-
-    // Read the handshake off the UI thread with a hard timeout so a wedged
-    // sidecar can never leave the app stuck on the splash screen.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).map(|_| line);
-        let _ = tx.send(read);
-    });
-
-    let line = match rx.recv_timeout(HANDSHAKE_TIMEOUT) {
-        Ok(Ok(line)) => line,
-        Ok(Err(e)) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("sidecar handshake read failed: {e}"));
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "sidecar handshake timed out after {}s",
-                HANDSHAKE_TIMEOUT.as_secs()
-            ));
-        }
-    };
-
-    let payload = match line.trim().strip_prefix("AUTOJOB_READY ") {
-        Some(payload) => payload,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("unexpected sidecar handshake: {line:.80}"));
-        }
-    };
-    let bootstrap: Bootstrap = match serde_json::from_str(payload) {
-        Ok(bootstrap) => bootstrap,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("handshake JSON invalid: {e}"));
-        }
-    };
-
-    *SIDECAR_CHILD.lock().expect("sidecar child poisoned") = Some(child);
-    Ok(bootstrap)
-}
-
 fn main() {
-    let sidecar = spawn_sidecar();
-    let boot_value = sidecar.clone().ok();
-
-    let app = tauri::Builder::default()
-        .manage(SidecarState {
-            bootstrap: Mutex::new(boot_value),
-        })
-        .setup(move |app| {
-            if sidecar.is_err() {
-                eprintln!(
-                    "[jobseeker] sidecar failed: {:?} — showing main window anyway (retry screen still pending)",
-                    sidecar.as_ref().err()
-                );
-            }
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
-            if let Some(splash) = app.get_webview_window("splash") {
-                let _ = splash.close();
-            }
+    tauri::Builder::default()
+        .setup(|app| {
+            let db = core::database_path()?;
+            app.manage(Desktop::start(app.handle().clone(), db));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_bootstrap])
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application");
-
-    app.run(|_app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            kill_sidecar();
-        }
-    });
+        .invoke_handler(tauri::generate_handler![screen, change, import_resume])
+        .run(tauri::generate_context!())
+        .expect("Could not start JobSeeker");
 }

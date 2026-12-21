@@ -1,4 +1,8 @@
-# JobSeeker — Run Guide
+# Legacy web client and worker guide
+
+For the current Rust and Tauri 2 desktop, follow the [desktop guide](NATIVE.md).
+The instructions below describe the earlier standalone frontend and backend.
+The original desktop launch and packaging steps have been superseded.
 
 How to run the backend and frontend separately and together. All commands assume the repo root `C:\Users\aryan\Desktop\Auto-Job`.
 
