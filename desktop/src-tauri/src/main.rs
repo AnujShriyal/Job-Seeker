@@ -113,13 +113,24 @@ async fn import_resume(encoded: String) -> Result<String, String> {
     blocking(move || core::import_text(&encoded)).await
 }
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let db = core::database_path()?;
+            let data_dir = db
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let resource_dir = app.path().resource_dir().ok();
+            core::start_worker(&data_dir, resource_dir.as_deref());
             app.manage(Desktop::start(app.handle().clone(), db));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![screen, change, import_resume])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Could not start JobSeeker");
+    app.run(|_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            core::stop_worker();
+        }
+    });
 }

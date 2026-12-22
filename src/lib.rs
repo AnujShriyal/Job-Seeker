@@ -51,6 +51,14 @@ fn resolve(home: &Path, dir: Option<PathBuf>, file: Option<PathBuf>) -> Result<P
     Ok(std::path::absolute(path)?)
 }
 
+pub fn start_worker(data_dir: &Path, resource_dir: Option<&Path>) {
+    partner::start_sidecar(data_dir, resource_dir);
+}
+
+pub fn stop_worker() {
+    partner::shutdown_sidecar();
+}
+
 pub fn schedule(path: &Path) -> Result<(bool, u64)> {
     let settings = settings::load(&store::open(path)?)?;
     Ok((
@@ -340,6 +348,146 @@ mod tests {
             &form(&[("id", "job"), ("old", "ready_to_apply"), ("new", "applied")])
         )
         .is_err());
+        Ok(())
+    }
+    #[test]
+    fn editable_settings_and_manual_caps() -> Result<()> {
+        let root = TestDir::new()?;
+        let path = root.0.join("test.db");
+        let f = form(&[
+            ("global", "1"),
+            ("ats", "1"),
+            ("linkedin", "0"),
+            ("start", "08:30"),
+            ("end", "17:00"),
+            ("day0", "on"),
+            ("company_cooldown_days", "12"),
+            ("crawl_interval_minutes", "30"),
+            ("crawl_max_companies_per_day", "12"),
+            ("mode", "autonomous"),
+            ("autonomous_opt_in", "on"),
+            ("llm_provider", "gemini"),
+            ("llm_model", "gemini-2.0-flash"),
+            ("llm_model_strong", "gemini-2.5-pro"),
+            ("llm_monthly_budget_usd", "12.50"),
+        ]);
+        mutate(&path, "settings", &f)?;
+        let db = store::open(&path)?;
+        let saved = settings::load(&db)?;
+        assert_eq!(saved["mode"], "autonomous");
+        assert_eq!(saved["autonomous_opt_in"], true);
+        assert_eq!(saved["llm"]["provider"], "gemini");
+        assert_eq!(saved["llm"]["model_strong"], "gemini-2.5-pro");
+        assert_eq!(saved["llm"]["monthly_budget_usd"], 12.5);
+        assert_eq!(saved["llm"]["spend_this_month_usd"], 0.0);
+
+        // LinkedIn opt-in needs the typed acknowledgment the first time.
+        let linkedin = form(&[
+            ("global", "1"),
+            ("ats", "1"),
+            ("linkedin", "0"),
+            ("start", "08:30"),
+            ("end", "17:00"),
+            ("day0", "on"),
+            ("company_cooldown_days", "12"),
+            ("crawl_interval_minutes", "30"),
+            ("crawl_max_companies_per_day", "12"),
+            ("linkedin_opt_in", "on"),
+        ]);
+        assert!(mutate(&path, "settings", &linkedin).is_err());
+        let mut linkedin_ok = linkedin.clone();
+        linkedin_ok.insert(
+            "linkedin_acknowledgment".into(),
+            "I UNDERSTAND THE RISK".into(),
+        );
+        mutate(&path, "settings", &linkedin_ok)?;
+        let saved = settings::load(&db)?;
+        assert_eq!(saved["linkedin_opt_in"], true);
+        assert_eq!(saved["autonomous_opt_in"], false);
+        assert_eq!(saved["mode"], "assisted");
+
+        for (id, source, title) in [
+            ("job-cap-1", "greenhouse", "Engineer One"),
+            ("job-cap-2", "lever", "Engineer Two"),
+            ("job-cap-3", "linkedin", "Engineer Three"),
+        ] {
+            db.execute(
+                "INSERT INTO jobs(id,fingerprint,source,source_url,canonical_url,title,company,location,workplace_type,skills_required,description_clean,application_type,ats_provider,application_url,status,match_reasons,metadata) VALUES (?1,?1,?2,'https://example.org','https://example.org',?3,'Acme','Remote','remote','[]','Build systems','ats_direct',?2,'https://example.org','ready_to_apply','[]','{}')",
+                rusqlite::params![id, source, title],
+            )?;
+        }
+        assert!(mutate(
+            &path,
+            "job",
+            &form(&[
+                ("id", "job-cap-1"),
+                ("old", "ready_to_apply"),
+                ("new", "applied")
+            ])
+        )
+        .is_ok());
+        assert!(mutate(
+            &path,
+            "job",
+            &form(&[
+                ("id", "job-cap-2"),
+                ("old", "ready_to_apply"),
+                ("new", "applied")
+            ])
+        )
+        .is_err());
+        assert!(mutate(
+            &path,
+            "job",
+            &form(&[
+                ("id", "job-cap-3"),
+                ("old", "ready_to_apply"),
+                ("new", "applied")
+            ])
+        )
+        .is_err());
+        let dashboard = render(&path, "dashboard", &Form::new())?;
+        assert!(dashboard.contains("sparkline"));
+        let settings_page = render(&path, "settings", &Form::new())?;
+        for field in [
+            "name=\"mode\"",
+            "name=\"autonomous_opt_in\"",
+            "name=\"linkedin_opt_in\"",
+            "name=\"linkedin_acknowledgment\"",
+            "name=\"llm_provider\"",
+            "name=\"llm_model\"",
+            "name=\"llm_model_strong\"",
+            "name=\"llm_monthly_budget_usd\"",
+        ] {
+            assert!(
+                settings_page.contains(field),
+                "missing settings field {field}"
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn legacy_settings_merge_nested_defaults() -> Result<()> {
+        let root = TestDir::new()?;
+        let path = root.0.join("test.db");
+        let db = store::open(&path)?;
+        store::put(
+            &db,
+            "system_settings",
+            &serde_json::json!({
+                "mode": "assisted",
+                "daily_caps": {"global": 5},
+                "llm": {"provider": "gemini"}
+            }),
+        )?;
+        let legacy = settings::load(&db)?;
+        assert_eq!(legacy["daily_caps"]["global"], 5);
+        assert_eq!(legacy["daily_caps"]["ats"], 40);
+        assert_eq!(legacy["daily_caps"]["linkedin"], 25);
+        assert_eq!(legacy["llm"]["provider"], "gemini");
+        assert_eq!(legacy["llm"]["model"], "gpt-4o-mini");
+        assert_eq!(legacy["llm"]["monthly_budget_usd"], 30.0);
+        assert_eq!(legacy["working_hours"]["start"], "08:30");
         Ok(())
     }
     #[test]

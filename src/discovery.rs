@@ -6,7 +6,7 @@ use reqwest::{blocking::Client, Url};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::Path, sync::LazyLock, time::Duration};
+use std::{collections::BTreeSet, io::Read, path::Path, sync::LazyLock, time::Duration};
 use uuid::Uuid;
 
 pub const PROVIDERS: [&str; 3] = ["greenhouse", "lever", "ashby"];
@@ -108,6 +108,232 @@ static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new("<[^>]*>").unwrap());
 static VISA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(us citizen only|citizenship required|u\.s\. citizen|no visa sponsorship|not eligible for visa sponsorship|must possess active security clearance|must have ts/sci)\b").unwrap()
 });
+static KEYWORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9+#.-]{1,}").expect("valid keyword regex"));
+
+fn add_keywords(tokens: &mut BTreeSet<String>, text: &str) {
+    const STOP: &[&str] = &[
+        "and",
+        "the",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "your",
+        "you",
+        "are",
+        "our",
+        "will",
+        "have",
+        "has",
+        "was",
+        "were",
+        "into",
+        "over",
+        "under",
+        "about",
+        "their",
+        "they",
+        "them",
+        "who",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "using",
+        "used",
+        "work",
+        "working",
+        "role",
+        "team",
+        "teams",
+        "job",
+        "jobs",
+        "experience",
+        "years",
+        "year",
+        "plus",
+        "preferred",
+        "required",
+        "requirements",
+        "responsibilities",
+        "about",
+        "join",
+        "build",
+        "building",
+        "strong",
+        "skills",
+        "skill",
+        "ability",
+        "including",
+        "etc",
+        "all",
+        "any",
+        "can",
+        "may",
+        "more",
+        "most",
+        "other",
+        "than",
+        "then",
+        "there",
+        "these",
+        "those",
+        "not",
+        "but",
+        "its",
+        "it's",
+        "as",
+        "at",
+        "by",
+        "in",
+        "of",
+        "on",
+        "or",
+        "to",
+        "is",
+        "be",
+        "an",
+        "a",
+        "we",
+        "us",
+        "new",
+        "well",
+        "across",
+        "through",
+        "within",
+        "also",
+        "such",
+        "per",
+    ];
+    for found in KEYWORD.find_iter(text) {
+        let word = found.as_str().trim_matches('.').to_ascii_lowercase();
+        if word.len() >= 2 && word.len() <= 40 && !STOP.contains(&word.as_str()) {
+            tokens.insert(word);
+        }
+    }
+}
+
+fn collect_pref_keywords(tokens: &mut BTreeSet<String>, value: &Value) {
+    match value {
+        Value::String(text) => add_keywords(tokens, text),
+        Value::Array(items) => {
+            for item in items {
+                collect_pref_keywords(tokens, item);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if matches!(
+                    key.as_str(),
+                    "target_roles" | "target_titles" | "roles" | "titles" | "keywords" | "skills"
+                ) {
+                    collect_pref_keywords(tokens, item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn candidate_keywords(db: &Connection, profile: &Profile) -> Vec<String> {
+    let mut tokens = BTreeSet::new();
+    add_keywords(&mut tokens, &profile.fields[10]);
+    collect_pref_keywords(&mut tokens, &profile.prefs);
+    if !profile.id.is_empty() {
+        if let Ok(mut stmt) =
+            db.prepare("SELECT canonical_name, aliases FROM skills WHERE candidate_id=?")
+        {
+            if let Ok(rows) = stmt.query_map([&profile.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    add_keywords(&mut tokens, &row.0);
+                    if let Ok(Value::Array(aliases)) = serde_json::from_str::<Value>(&row.1) {
+                        for alias in aliases {
+                            if let Some(text) = alias.as_str() {
+                                add_keywords(&mut tokens, text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tokens.into_iter().take(160).collect()
+}
+
+fn contains_keyword(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let begin = start + pos;
+        let end = begin + needle.len();
+        let before_ok = haystack[..begin]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = begin + needle.len().max(1);
+    }
+    false
+}
+
+fn score_job(
+    keywords: &[String],
+    title: &str,
+    description: &str,
+    workplace: &str,
+    profile: &Profile,
+) -> Option<(f64, Vec<String>)> {
+    if keywords.is_empty() {
+        return None;
+    }
+    let title_l = title.to_ascii_lowercase();
+    let description_l: String = description
+        .chars()
+        .take(40_000)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut title_hits = Vec::new();
+    let mut description_hits = Vec::new();
+    for keyword in keywords {
+        if contains_keyword(&title_l, keyword) {
+            title_hits.push(keyword.clone());
+        } else if contains_keyword(&description_l, keyword) {
+            description_hits.push(keyword.clone());
+        }
+    }
+    let mut score = 15.0
+        + (title_hits.len().min(5) as f64) * 10.0
+        + (description_hits.len().min(10) as f64) * 3.0;
+    let mut reasons = Vec::new();
+    if !title_hits.is_empty() {
+        reasons.push(format!("title matches: {}", title_hits.join(", ")));
+    }
+    if !description_hits.is_empty() {
+        reasons.push(format!(
+            "description matches: {}",
+            description_hits.join(", ")
+        ));
+    }
+    if profile.remote && workplace == "remote" {
+        score += 5.0;
+        reasons.push("remote preference".into());
+    }
+    if reasons.is_empty() {
+        reasons.push("no profile keyword match".into());
+    }
+    Some((score.clamp(0.0, 100.0), reasons))
+}
+
 fn ingest(
     db: &mut Connection,
     company: &str,
@@ -119,6 +345,7 @@ fn ingest(
         .as_array()
         .context("Unexpected board format")?;
     let exclude=regex::RegexBuilder::new(profile.prefs["exclude_titles"].as_str().unwrap_or(r"\b(director|vp|vice president|sales|account executive|recruiter|sales development|head of)\b")).case_insensitive(true).build()?;
+    let keywords = candidate_keywords(db, profile);
     let tx = db.transaction()?;
     let mut count = 0;
     for j in rows {
@@ -184,8 +411,18 @@ fn ingest(
         } else {
             None
         };
+        let (score, reasons) = if reason.is_some() {
+            (None, Vec::new())
+        } else {
+            match score_job(&keywords, title, &clean, workplace, profile) {
+                Some((score, reasons)) => (Some(score), reasons),
+                None => (None, Vec::new()),
+            }
+        };
         let status = if reason.is_some() {
             "filtered_out"
+        } else if score.is_some() {
+            "scored"
         } else {
             "discovered"
         };
@@ -194,9 +431,10 @@ fn ingest(
             .get("id")
             .map(|v| v.to_string().trim_matches('"').to_owned());
         let posted = j["updated_at"].as_str().or(j["publishedAt"].as_str());
-        count+=tx.execute("INSERT INTO jobs(id,fingerprint,source,source_job_id,source_url,canonical_url,title,company,location,workplace_type,skills_required,description_raw,description_clean,application_type,ats_provider,application_url,status,match_reasons,metadata,date_posted)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'[]',?11,?12,'ats_direct',?3,?5,?13,'[]',?14,coalesce(datetime(?15),datetime(?16/1000,'unixepoch'))) ON CONFLICT(fingerprint) DO NOTHING",
- params![Uuid::new_v4().to_string(),fp,p,source_id,url,key,title,company,location,workplace,raw,clean,status,json!({"filter_reason":reason}).to_string(),posted,j["createdAt"].as_i64()])?;
+        let reasons_json = serde_json::to_string(&reasons)?;
+        count+=tx.execute("INSERT INTO jobs(id,fingerprint,source,source_job_id,source_url,canonical_url,title,company,location,workplace_type,skills_required,description_raw,description_clean,application_type,ats_provider,application_url,status,match_score,match_reasons,metadata,date_posted)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'[]',?11,?12,'ats_direct',?3,?5,?13,?14,?15,?16,coalesce(datetime(?17),datetime(?18/1000,'unixepoch'))) ON CONFLICT(fingerprint) DO NOTHING",
+ params![Uuid::new_v4().to_string(),fp,p,source_id,url,key,title,company,location,workplace,raw,clean,status,score,reasons_json,json!({"filter_reason":reason}).to_string(),posted,j["createdAt"].as_i64()])?;
     }
     tx.commit()?;
     Ok(count)
@@ -368,6 +606,36 @@ mod tests {
         store::export(&db, &file)?;
         assert!(std::fs::read_to_string(&file)?.contains("'=Acme"));
         std::fs::remove_file(file)?;
+        Ok(())
+    }
+    #[test]
+    fn native_scoring_and_filtering() -> Result<()> {
+        let mut db = db();
+        let mut profile = Profile::default();
+        profile.fields[10] = "Backend engineer working with Rust, Python and PostgreSQL.".into();
+        profile.prefs = json!({"target_roles": ["platform engineer"], "remote_only": false});
+        let data = json!({"jobs":[
+            {"title":"Rust Platform Engineer","absolute_url":"https://example.org/job/rust","location":{"name":"Remote"},"content":"Build Python APIs and PostgreSQL pipelines."},
+            {"title":"Marketing Manager","absolute_url":"https://example.org/job/marketing","location":{"name":"Remote"},"content":"Own campaigns and brand strategy."}
+        ]});
+        assert_eq!(ingest(&mut db, "Acme", "greenhouse", &data, &profile)?, 2);
+        let scored: (String, Option<f64>, String, String) = db.query_row(
+            "SELECT status,match_score,match_reasons,metadata FROM jobs WHERE title='Rust Platform Engineer'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(scored.0, "scored");
+        let score = scored.1.expect("score present");
+        assert!((45.0..=100.0).contains(&score), "unexpected score {score}");
+        let reasons: Vec<String> = serde_json::from_str(&scored.2)?;
+        assert!(reasons.iter().any(|r| r.contains("rust")));
+        assert!(reasons.iter().any(|r| r.contains("python")));
+        let low: Option<f64> = db.query_row(
+            "SELECT match_score FROM jobs WHERE title='Marketing Manager'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(low.is_some_and(|v| v < score));
         Ok(())
     }
     #[test]

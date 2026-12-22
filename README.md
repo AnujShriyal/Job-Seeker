@@ -1,6 +1,6 @@
 # JobSeeker
 
-JobSeeker is a local desktop application built with **Rust + Tauri 2**. Discover jobs, maintain your résumé, shortlist roles, review activity, and record applications in SQLite. The Rust desktop is self-contained; an optional Python worker adds matching, résumé tailoring, and visible browser automation when you need it.
+JobSeeker is a local desktop application built with **Rust + Tauri 2**. Discover jobs, maintain your résumé, shortlist roles, review activity, and record applications in SQLite. The Rust desktop is self-contained and scores discovered jobs locally from your profile keywords. An optional Python worker adds weighted matching, résumé tailoring, LLM QA, and visible browser automation when you need it.
 
 ## Requirements
 
@@ -38,7 +38,9 @@ For a Windows NSIS installer, install the Tauri 2 CLI (`cargo install tauri-cli 
 
 ## Optional Python worker
 
-The desktop works standalone for discovery, profile management, shortlisting, manual application tracking, CSV export, and backups. To enable matching/tailoring and assisted form filling, run the worker against the same SQLite database and set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop environment. See [backend/README.md](backend/README.md) and [docs/NATIVE.md](docs/NATIVE.md).
+The desktop works standalone for discovery, local keyword scoring and triage, profile management, shortlisting, manual application tracking (with daily caps enforced), CSV export, and backups. Settings edits submission mode, autonomous and LinkedIn opt-ins (with the typed LinkedIn acknowledgment), daily caps, working hours, cooldown, boards, and LLM provider/model/budget.
+
+For tailored résumés, worker matching, and assisted form filling, either set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` to an already-running worker, or point `AUTOJOB_WORKER_PATH` at the `autojob-core` sidecar (or place it beside the desktop executable or in the app resource directory). When an executable is present the desktop spawns it with `--port 0` and `--parent-pid`, reads the `AUTOJOB_READY` handshake in the background, and stops it on exit; set `AUTOJOB_DISABLE_WORKER=1` to disable auto-spawn. See [backend/README.md](backend/README.md) and [docs/NATIVE.md](docs/NATIVE.md).
 
 ## Architecture
 

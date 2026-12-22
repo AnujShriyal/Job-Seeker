@@ -371,11 +371,11 @@ fn dashboard(db: &Connection) -> Result<Markup> {
     let cap_li = s["daily_caps"]["linkedin"].as_i64().unwrap_or(0);
     let used_li = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND lower(platform) LIKE '%linkedin%'",
+        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
     )?;
     let used_total = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime')",
+        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
     )?;
     let used_ats = (used_total - used_li).max(0);
     let recent = store::jobs(
@@ -396,9 +396,17 @@ fn dashboard(db: &Connection) -> Result<Markup> {
         )
         .optional()?;
 
-    let spark = [
-        38.0, 41.0, 39.0, 46.0, 52.0, 49.0, 58.0, 63.0, 61.0, 72.0, 78.0, 84.0,
-    ];
+    let mut spark = Vec::with_capacity(12);
+    {
+        let mut stmt = db.prepare(
+            "SELECT count(*) FROM jobs WHERE date(date_discovered)=date('now','localtime', ?1)",
+        )?;
+        for offset in (0..12).rev() {
+            let modifier = format!("-{offset} days");
+            let n: i64 = stmt.query_row([modifier], |r| r.get(0))?;
+            spark.push(n as f64);
+        }
+    }
     let worker = partner::enabled();
 
     let header_actions = html! {
@@ -893,14 +901,14 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                                 span.score-outof{"/100"}
                             }
                             div.score-copy {
-                                p{"Discovery-stage match score stored with this job."}
-                                small{"Full matching with component weights and hard gates runs when the optional Python worker scores the role."}
+                                p{"Discovery-stage match score computed locally in Rust from your profile keywords and skills."}
+                                small{"The optional Python worker can run full weighted matching with hard gates and component breakdowns."}
                             }
                         }
                     } @else {
                         div.empty-inline {
                             span.icon-badge{(ui::icon("gauge", "icon"))}
-                            p{"Not scored yet — matching lands when the Python worker scores this job."}
+                            p{"Not scored yet — add skills or a profile summary, then run discovery again, or connect the Python worker for full matching."}
                         }
                     }
                     @if !reasons_list.is_empty() {
@@ -1574,7 +1582,8 @@ fn runs(db: &Connection, f: &Form) -> Result<Markup> {
     if !id.is_empty() {
         return run_detail(db, id);
     }
-    let rows = application_rows(db, "", 10, 0)?;
+    let n = page(f);
+    let rows = application_rows(db, "", 26, n * 25)?;
     let worker_actions = if partner::enabled() {
         html! {
             div.header-actions-row {
@@ -1587,7 +1596,7 @@ fn runs(db: &Connection, f: &Form) -> Result<Markup> {
         html! {}
     };
     let mut items = Vec::new();
-    for r in &rows {
+    for r in rows.iter().take(25) {
         items.push(html! {
             button.run-row type="button" data-view="runs" data-id=(r.id) {
                 span class=(format!("run-status-dot {}", ui::tone_dot_class(&r.status))) {}
@@ -1625,6 +1634,9 @@ fn runs(db: &Connection, f: &Form) -> Result<Markup> {
             } @else {
                 article.panel.runs-panel {
                     @for item in items { (item) }
+                }
+                @if rows.len() > 25 || n > 0 {
+                    (pager(n, rows.len() > 25))
                 }
             }
         }
@@ -1965,16 +1977,32 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                         (ui::section_title("Submission & risk lanes", None))
                         div.setting-rows {
                             div.setting-row {
-                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted = you click Submit"} }
-                                (ui::chip(s["mode"].as_str().unwrap_or("assisted"), "accent"))
+                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted pauses for your review; autonomous still requires a 95+ match, 100% deterministic answers and the opt-in below"} }
+                                select.field name="mode" aria-label="Submission mode" {
+                                    option value="assisted" selected[s["mode"].as_str().unwrap_or("assisted") == "assisted"]{"Assisted review"}
+                                    option value="autonomous" selected[s["mode"].as_str().unwrap_or("assisted") == "autonomous"]{"Autonomous (gated)"}
+                                }
                             }
                             div.setting-row {
-                                div { div.row-label{"Autonomous mode"} div.row-hint{"needs ≥95 match + 100% deterministic + opt-in"} }
-                                (ui::chip(if autonomous_on {"on"} else {"off"}, if autonomous_on {"accent"} else {"neutral"}))
+                                div { div.row-label{"Autonomous mode opt-in"} div.row-hint{"Non-LinkedIn ATS roles only; non-deterministic answers automatically drop back to review"} }
+                                label.check {
+                                    input type="checkbox" name="autonomous_opt_in" checked[autonomous_on];
+                                    span{ (if autonomous_on {"Enabled"} else {"Disabled"}) }
+                                }
                             }
                             div.setting-row {
-                                div { div.row-label{"LinkedIn lane"} div.row-hint{"typed acknowledgment required; kept off by default"} }
-                                (ui::chip(if linkedin_on {"opted in"} else {"off"}, if linkedin_on {"warn"} else {"neutral"}))
+                                div { div.row-label{"LinkedIn lane"} div.row-hint{"Off by default. Requires typing I UNDERSTAND THE RISK to enable; assisted review only"} }
+                                label.check {
+                                    input type="checkbox" name="linkedin_opt_in" checked[linkedin_on];
+                                    span{ (if linkedin_on {"Opted in"} else {"Off"}) }
+                                }
+                            }
+                        }
+                        div.form-grid.two-col {
+                            label.field-group.span-2 {
+                                span.field-label{"LinkedIn acknowledgment"}
+                                input.field name="linkedin_acknowledgment" type="text" autocomplete="off" placeholder="I UNDERSTAND THE RISK" value="";
+                                small.field-hint{"Required when enabling the LinkedIn lane (or after turning it off and on again)."}
                             }
                         }
                         div.form-grid.three-col.caps-inputs {
@@ -1989,6 +2017,36 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                                 small.field-hint{"One application per company per window."}
                             }
                         }
+                    }
+                    article.panel.setting-panel {
+                        (ui::section_title("LLM configuration", Some(html! { span.mini-faint{"worker matching, tailoring & QA"} })))
+                        div.form-grid.two-col {
+                            label.field-group {
+                                span.field-label{"Provider"}
+                                input.field name="llm_provider" type="text" list="llm-provider-options" value=(s["llm"]["provider"].as_str().unwrap_or("openai"));
+                                datalist id="llm-provider-options" {
+                                    option value="openai";
+                                    option value="gemini";
+                                    option value="anthropic";
+                                    option value="openrouter";
+                                }
+                            }
+                            label.field-group {
+                                span.field-label{"Monthly budget (USD)"}
+                                input.field name="llm_monthly_budget_usd" type="number" min="0" max="10000" step="0.01" value=(s["llm"]["monthly_budget_usd"]);
+                            }
+                            label.field-group {
+                                span.field-label{"Fast model"}
+                                input.field name="llm_model" type="text" value=(s["llm"]["model"].as_str().unwrap_or("gpt-4o-mini"));
+                                small.field-hint{"Used for extraction, matching and Q&A."}
+                            }
+                            label.field-group {
+                                span.field-label{"Strong model"}
+                                input.field name="llm_model_strong" type="text" value=(s["llm"]["model_strong"].as_str().unwrap_or("gpt-4o"));
+                                small.field-hint{"Used for tailoring and cover letters."}
+                            }
+                        }
+                        div.panel-footnote{"Spend this month: $" (format!("{:.2}", s["llm"]["spend_this_month_usd"].as_f64().unwrap_or(0.0))) ". API keys are stored separately in the OS keyring by the worker."}
                     }
                     article.panel.setting-panel {
                         (ui::section_title("Working hours", None))

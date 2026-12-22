@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import PaginationParams, get_db
 from app.applier.engine import ApplicationEngine, approve_application as set_approval
 from app.errors import AppException
+from app.system_settings import load_settings
 from app.models.application import Application, AuditLog, QAAnswerAudit
 from app.models.job import Job
 from app.schemas.application import (
@@ -228,12 +229,25 @@ def start_application(
             status_code=status.HTTP_404_NOT_FOUND,
         )
 
+    apply_url = (job.application_url or job.job_url or "").lower()
+    platform = "LINKEDIN" if "linkedin.com" in apply_url else (
+        job.ats_provider.upper() if job.ats_provider else "GREENHOUSE"
+    )
+    stored = load_settings(db, create=False)
+    submission_mode = "ASSISTED_REVIEW"
+    if (
+        platform != "LINKEDIN"
+        and str(stored.get("mode", "assisted")).lower() == "autonomous"
+        and bool(stored.get("autonomous_opt_in", False))
+    ):
+        submission_mode = "AUTONOMOUS"
+
     app_id = str(uuid.uuid4())
     app = Application(
         id=app_id,
         job_id=job_id,
-        platform=job.ats_provider.upper() if job.ats_provider else "GREENHOUSE",
-        submission_mode="ASSISTED_REVIEW",
+        platform=platform,
+        submission_mode=submission_mode,
         status="QUEUED",
     )
     db.add(app)

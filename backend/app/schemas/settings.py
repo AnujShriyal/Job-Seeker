@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 
 
 class DailyCaps(BaseModel):
-    linkedin: int = 25
-    ats: int = 40
-    global_: int = Field(20, alias="global")
+    linkedin: int = Field(25, ge=0, le=500)
+    ats: int = Field(40, ge=0, le=500)
+    global_: int = Field(20, ge=0, le=500, alias="global")
 
     model_config = {"populate_by_name": True}
 
@@ -40,6 +40,7 @@ class SettingsOut(BaseModel):
     company_cooldown_days: int = 14
     crawl_interval_minutes: int = 5
     crawl_max_companies_per_day: int = 50
+    native_schedule: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
     inter_application_cooldown_min: List[int] = Field(default_factory=lambda: [3, 8])
 
@@ -47,11 +48,14 @@ class SettingsOut(BaseModel):
 class SettingsUpdate(BaseModel):
     mode: Optional[str] = None
     autonomous_opt_in: Optional[bool] = None
+    linkedin_opt_in: Optional[bool] = None
+    linkedin_acknowledgment: Optional[str] = None
     daily_caps: Optional[DailyCaps] = None
     working_hours: Optional[WorkingHours] = None
-    company_cooldown_days: Optional[int] = None
-    crawl_interval_minutes: Optional[int] = None
-    crawl_max_companies_per_day: Optional[int] = None
+    company_cooldown_days: Optional[int] = Field(None, ge=1, le=365)
+    crawl_interval_minutes: Optional[int] = Field(None, ge=1, le=1440)
+    crawl_max_companies_per_day: Optional[int] = Field(None, ge=1, le=500)
+    native_schedule: Optional[bool] = None
     llm: Optional[LLMSettings] = None
     inter_application_cooldown_min: Optional[List[int]] = None
 

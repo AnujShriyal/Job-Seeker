@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime, timezone
 from typing import List
@@ -17,15 +16,14 @@ _TASKS: List[asyncio.Task] = []
 
 def _load_crawl_settings(db) -> tuple[int, int]:
     """(interval_minutes, max_companies_per_day) from system_settings row."""
-    from app.models.settings import AppSetting
+    from app.system_settings import load_settings
+
     try:
-        row = db.query(AppSetting).filter(AppSetting.key == "system_settings").first()
-        if row:
-            data = json.loads(row.value)
-            return (
-                max(1, int(data.get("crawl_interval_minutes", 5))),
-                max(1, int(data.get("crawl_max_companies_per_day", 50))),
-            )
+        data = load_settings(db, create=False)
+        return (
+            max(1, int(data.get("crawl_interval_minutes", 5))),
+            max(1, int(data.get("crawl_max_companies_per_day", 50))),
+        )
     except Exception as exc:
         logger.warning("crawl settings load failed, using defaults: %s", exc)
     return 5, 50
@@ -146,3 +144,16 @@ def stop_schedulers() -> None:
     for t in _TASKS:
         t.cancel()
     _TASKS.clear()
+
+
+def scheduler_state() -> dict[str, str]:
+    """Return idle/running state for the crawl, match, and apply loops."""
+    running = sum(1 for t in _TASKS if not t.done())
+    if running == 0:
+        return {"crawl": "idle", "match": "idle", "apply": "idle"}
+    # Tasks are started in order: crawl_loop, match_loop, apply_loop.
+    return {
+        "crawl": "running" if any(not t.done() for t in _TASKS[:1]) else "idle",
+        "match": "running" if any(not t.done() for t in _TASKS[1:2]) else "idle",
+        "apply": "running" if any(not t.done() for t in _TASKS[2:3]) else "idle",
+    }

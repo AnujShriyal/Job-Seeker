@@ -79,7 +79,7 @@ def main():
             asyncio.create_task(start_watchdog(args.parent_pid))
 
         # Emit handshake before serving
-        emit_handshake(port=port, token=token, version="2.0.0")
+        emit_handshake(port=port, token=token)
 
         await server.serve()
 

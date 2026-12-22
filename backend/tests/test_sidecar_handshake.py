@@ -17,7 +17,7 @@ def test_handshake_emission_format():
 
     captured = io.StringIO()
     with patch("sys.stdout", captured):
-        emit_handshake(port=54321, token=token, version="2.0.0")
+        emit_handshake(port=54321, token=token)
 
     output = captured.getvalue()
     assert output.startswith("AUTOJOB_READY ")
@@ -27,4 +27,4 @@ def test_handshake_emission_format():
     assert data["port"] == 54321
     assert data["token"] == token
     assert data["pid"] == os.getpid()
-    assert data["version"] == "2.0.0"
+    assert data["version"] == "2.0.1"

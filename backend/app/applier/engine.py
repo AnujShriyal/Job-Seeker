@@ -12,10 +12,9 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
-from datetime import datetime, time, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,13 +24,13 @@ from sqlalchemy.orm import Session
 from app.applier.adapters import get_adapter_for_url
 from app.applier.adapters.base import ApplicationSubmissionResult
 from app.applier.runtime import get_browser_manager
-from app.config import get_settings
 from app.db import SessionLocal
 from app.errors import AppException
 from app.models.application import Application, QAAnswerAudit
 from app.models.candidate import CandidateProfile
 from app.models.job import Job
 from app.schemas.profile import CandidateProfileOut
+from app.system_settings import read_system_settings
 from app.ws.telemetry import telemetry_hub
 
 logger = logging.getLogger(__name__)
@@ -60,28 +59,19 @@ def is_within_working_hours(db: Session | None = None) -> bool:
     if os.getenv("AUTOJOB_TEST_MODE", "").lower() in ("1", "true", "yes"):
         return True
 
-    start_s, end_s, days = "08:30", "18:30", [0, 1, 2, 3, 4]
-    own = False
-    db = db or SessionLocal()
-    own = db is not None and db is not SessionLocal() or own
+    cfg = read_system_settings(db).get("working_hours", {})
+    start_s = str(cfg.get("start", "08:30"))
+    end_s = str(cfg.get("end", "18:30"))
+    raw_days = cfg.get("days", [0, 1, 2, 3, 4])
     try:
-        from app.models.settings import AppSetting
-        row = db.query(AppSetting).filter(AppSetting.key == "system_settings").first()
-        if row and row.value:
-            cfg = json.loads(row.value).get("working_hours", {})
-            start_s = cfg.get("start", start_s)
-            end_s = cfg.get("end", end_s)
-            days = cfg.get("days", days)
-    except Exception:
-        pass
+        days = {int(d) for d in raw_days}
+    except (TypeError, ValueError):
+        days = {0, 1, 2, 3, 4}
 
     now = datetime.now().astimezone()
     if now.weekday() not in days:
         return False
-    hhmm = now.strftime("%H:%M")
-    if start_s <= hhmm <= end_s:
-        return True
-    return False
+    return start_s <= now.strftime("%H:%M") <= end_s
 
 
 class ApplicationEngine:
@@ -95,91 +85,113 @@ class ApplicationEngine:
         if self._owns_session:
             self.db.close()
 
-    def _autonomous_opt_in(self) -> bool:
-        """Owner toggle lives in the system_settings DB row (UI writes there)."""
-        from app.models.settings import AppSetting
-        row = self.db.query(AppSetting).filter(AppSetting.key == "system_settings").first()
-        if not row or not row.value:
-            return False
-        try:
-            return bool(json.loads(row.value).get("autonomous_opt_in", False))
-        except Exception:
-            return False
+    def _settings(self) -> dict[str, Any]:
+        return read_system_settings(self.db)
 
-    def check_safety_gates(self, job: Job, platform: str, override_working_hours: bool = False) -> None:
-        """Atomically enforce caps, cooldown, and working hours."""
-        settings = get_settings()
+    def _autonomous_opt_in(self) -> bool:
+        """Owner toggle lives in the system_settings row (UI writes there)."""
+        from app.config import get_settings
+
+        return bool(self._settings().get("autonomous_opt_in", False)) or bool(
+            get_settings().autonomous_opt_in
+        )
+
+    def _linkedin_opt_in(self) -> bool:
+        from app.config import get_settings
+
+        return bool(self._settings().get("linkedin_opt_in", False)) or bool(
+            get_settings().linkedin_opt_in
+        )
+
+    def check_safety_gates(
+        self,
+        job: Job,
+        platform: str,
+        override_working_hours: bool = False,
+        exclude_application_id: str | None = None,
+    ) -> None:
+        """Atomically enforce caps, cooldown, working hours, and platform opt-ins."""
+        cfg = self._settings()
+        is_linkedin = "LINKEDIN" in (platform or "").upper() or "linkedin.com" in (
+            job.application_url or job.job_url or ""
+        ).lower()
 
         # 1. Working hours check
         if not override_working_hours and not is_within_working_hours(self.db):
+            hours = cfg.get("working_hours", {})
             raise AppException(
                 code="OUTSIDE_WORKING_HOURS",
-                message="Automated submissions only run during working hours (08:30-18:30 local).",
+                message=(
+                    "Automated submissions only run during working hours "
+                    f"({hours.get('start', '08:30')}-{hours.get('end', '18:30')} local)."
+                ),
                 status_code=400,
             )
 
-        # 2. Daily caps check
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        daily_count = self.db.execute(
-            select(func.count(Application.id)).where(
-                Application.started_at >= today_start,
-                Application.status.in_(["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW"]),
+        # 2. LinkedIn requires explicit persisted opt-in with typed acknowledgment.
+        if is_linkedin and not self._linkedin_opt_in():
+            raise AppException(
+                code="LINKEDIN_NOT_OPTED_IN",
+                message="LinkedIn automation requires explicit opt-in in Settings.",
+                status_code=403,
             )
-        ).scalar() or 0
 
-        if daily_count >= settings.daily_app_limit:
+        # 3. Daily caps check (persisted Settings values; 0 means no applications).
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        active_statuses = ["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW", "QUEUED", "STARTING", "AUTOFILLING"]
+        def _count(lane: str) -> int:
+            stmt = select(func.count(Application.id)).where(
+                Application.started_at >= today_start,
+                Application.status.in_(active_statuses),
+            )
+            if exclude_application_id:
+                stmt = stmt.where(Application.id != exclude_application_id)
+            if lane == "linkedin":
+                stmt = stmt.where(func.upper(Application.platform).contains("LINKEDIN"))
+            elif lane == "ats":
+                stmt = stmt.where(~func.upper(Application.platform).contains("LINKEDIN"))
+            return self.db.execute(stmt).scalar() or 0
+
+        caps = cfg.get("daily_caps", {})
+        global_cap = max(0, int(caps.get("global", 20)))
+        if _count("all") >= global_cap:
             raise AppException(
                 code="DAILY_CAP_REACHED",
-                message=f"Daily application cap of {settings.daily_app_limit} reached.",
+                message=f"Daily application cap of {global_cap} reached.",
                 status_code=400,
             )
 
-        if platform == "LINKEDIN":
-            li_count = self.db.execute(
-                select(func.count(Application.id)).where(
-                    Application.platform == "LINKEDIN",
-                    Application.started_at >= today_start,
-                    Application.status.in_(["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW"]),
-                )
-            ).scalar() or 0
-            if li_count >= 25:
+        if is_linkedin:
+            li_cap = max(0, int(caps.get("linkedin", 25)))
+            if _count("linkedin") >= li_cap:
                 raise AppException(
                     code="LINKEDIN_CAP_REACHED",
-                    message="LinkedIn daily safety limit of 25 reached.",
+                    message=f"LinkedIn daily safety limit of {li_cap} reached.",
                     status_code=400,
                 )
         else:
-            ats_count = self.db.execute(
-                select(func.count(Application.id)).where(
-                    Application.platform != "LINKEDIN",
-                    Application.started_at >= today_start,
-                    Application.status.in_(["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW"]),
-                )
-            ).scalar() or 0
-            if ats_count >= 40:
+            ats_cap = max(0, int(caps.get("ats", 40)))
+            if _count("ats") >= ats_cap:
                 raise AppException(
                     code="ATS_CAP_REACHED",
-                    message="ATS daily safety limit of 40 reached.",
+                    message=f"ATS daily safety limit of {ats_cap} reached.",
                     status_code=400,
                 )
 
-        # 3. 14-day company cooldown
-        fourteen_days_ago = datetime.now(timezone.utc) - datetime.timedelta(days=14) if hasattr(datetime, "timedelta") else datetime.now(timezone.utc)
-        # Using timedelta directly
-        from datetime import timedelta
-        cutoff = datetime.now(timezone.utc) - timedelta(days=14)
-
+        # 4. Company cooldown from persisted settings.
+        cooldown_days = max(1, int(cfg.get("company_cooldown_days", 14)))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
         recent_app = self.db.execute(
             select(Application.id).join(Job, Application.job_id == Job.id).where(
-                Job.company == job.company,
+                func.lower(Job.company) == (job.company or "").lower(),
                 Application.started_at >= cutoff,
-                Application.status == "SUBMITTED",
+                Application.status.in_(["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW"]),
             )
         ).first()
         if recent_app:
             raise AppException(
                 code="COOLDOWN_ACTIVE",
-                message=f"14-day company cooldown active for {job.company}.",
+                message=f"{cooldown_days}-day company cooldown active for {job.company}.",
                 status_code=400,
             )
 
@@ -191,14 +203,14 @@ class ApplicationEngine:
     ) -> ApplicationSubmissionResult:
         """Run the end-to-end automation for an application."""
         app_record = self.db.query(Application).filter(Application.id == application_id).first()
+        if not app_record:
+            raise AppException(code="APPLICATION_NOT_FOUND", message="Application record not found", status_code=404)
         if app_record.status != "QUEUED":
             raise AppException(
                 code="INVALID_STATE",
                 message=f"Application {application_id} is {app_record.status}, not QUEUED",
                 status_code=409,
             )
-        if not app_record:
-            raise AppException(code="APPLICATION_NOT_FOUND", message="Application record not found", status_code=404)
 
         job = self.db.query(Job).filter(Job.id == app_record.job_id).first()
         if not job:
@@ -210,8 +222,22 @@ class ApplicationEngine:
             raise AppException(code="PROFILE_NOT_CONFIGURED", message="Candidate profile not configured", status_code=400)
         profile_out = CandidateProfileOut.model_validate(profile_db)
 
-        # Enforce safety gates
-        self.check_safety_gates(job, app_record.platform, override_working_hours=override_working_hours)
+        # Enforce safety gates. A gate refusal fails the queued row instead of
+        # leaving it in the queue for the scheduler to retry forever.
+        try:
+            self.check_safety_gates(
+                job,
+                app_record.platform,
+                override_working_hours=override_working_hours,
+                exclude_application_id=app_record.id,
+            )
+        except AppException as exc:
+            app_record.status = "FAILED"
+            app_record.failure_stage = "SAFETY_GATE"
+            app_record.failure_reason = f"{exc.code}: {exc.message}"
+            app_record.completed_at = datetime.now(timezone.utc)
+            self.db.commit()
+            raise
 
         start_time = datetime.now(timezone.utc)
         app_record.status = "STARTING"
@@ -306,11 +332,13 @@ class ApplicationEngine:
                 )
 
             # If Assisted Review, prepare HITL notification task when review step is reached
-            if app_record.submission_mode == "ASSISTED_REVIEW":
+            if effective_mode == "ASSISTED_REVIEW":
                 async def notify_hitl_pause() -> None:
                     # Polling page to see if review step is reached
                     for _ in range(60):
                         await asyncio.sleep(0.5)
+                        if effective_mode != "ASSISTED_REVIEW":
+                            return
                         if await page.locator("#step-review, .review-step, [data-test='step-review']").count() > 0:
                             app_record.status = "PAUSED_FOR_REVIEW"
                             self.db.commit()
@@ -336,7 +364,7 @@ class ApplicationEngine:
                 profile=profile_out,
                 resume_pdf_path=resume_path,
                 cover_letter=cover_letter_text,
-                submission_mode=app_record.submission_mode,
+                submission_mode=effective_mode,
                 approval_event=approval_event,
                 on_qa_answered=on_qa,
                 fast_mode=fast_mode,

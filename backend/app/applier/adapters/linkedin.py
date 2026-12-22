@@ -22,6 +22,7 @@ from app.applier.humanize import human_type
 from app.applier.qa import QAResolver, ScreeningQuestion
 from app.config import get_settings
 from app.errors import AppException
+from app.system_settings import read_system_settings
 from app.schemas.profile import CandidateProfileOut
 
 logger = logging.getLogger(__name__)
@@ -52,8 +53,12 @@ class LinkedInAdapter(BaseAdapter):
     ) -> ApplicationSubmissionResult:
         settings = get_settings()
 
-        # Hard Gate: Server-side check for LinkedIn explicit opt-in
-        if not getattr(settings, "linkedin_opt_in", False):
+        # Hard Gate: explicit opt-in persisted from Settings (env config is a
+        # supported fallback for worker-only deployments).
+        opted_in = getattr(settings, "linkedin_opt_in", False) or bool(
+            read_system_settings().get("linkedin_opt_in", False)
+        )
+        if not opted_in:
             logger.error("LinkedIn adapter execution blocked: linkedin_opt_in is False.")
             raise AppException(
                 code="LINKEDIN_NOT_OPTED_IN",

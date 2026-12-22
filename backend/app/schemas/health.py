@@ -37,7 +37,7 @@ class CapsToday(BaseModel):
 class RuntimeInfo(BaseModel):
     mode: str = "dev"
     port: int = 8000
-    schema_version: str = "0001"
+    schema_version: str = "3a832ea95481"
     browser_executable: Optional[str] = None
 
 
@@ -48,6 +48,6 @@ class HealthResponse(BaseModel):
     llm: LLMHealth = Field(default_factory=LLMHealth)
     scheduler: SchedulerHealth = Field(default_factory=SchedulerHealth)
     caps_today: CapsToday = Field(default_factory=CapsToday)
-    version: str = "2.0.0"
+    version: str = "2.0.1"
     contract_version: str = "1"
     runtime: Optional[RuntimeInfo] = None

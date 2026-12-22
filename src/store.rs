@@ -186,6 +186,36 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
     let tx = db.transaction()?;
     ensure!(tx.execute("UPDATE jobs SET status=? WHERE id=? AND status=? AND status NOT IN ('applied','applying','tailoring') AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED'))",params![new,id,old])?==1,"Job changed or has an active or submitted application");
     if new == "applied" {
+        let source: String =
+            tx.query_row("SELECT source FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+        let settings = crate::settings::load(&tx)?;
+        let caps = &settings["daily_caps"];
+        let global_cap = caps["global"].as_i64().unwrap_or(20).max(0);
+        let is_linkedin = source.to_ascii_lowercase().contains("linkedin");
+        let lane_cap = if is_linkedin {
+            caps["linkedin"].as_i64().unwrap_or(25).max(0)
+        } else {
+            caps["ats"].as_i64().unwrap_or(40).max(0)
+        };
+        let global_used: i64 = tx.query_row(
+            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            global_used < global_cap,
+            "Daily application cap of {global_cap} reached"
+        );
+        let lane_used: i64 = tx.query_row(
+            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
+            [is_linkedin],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            lane_used < lane_cap,
+            "{} daily safety limit of {lane_cap} reached",
+            if is_linkedin { "LinkedIn" } else { "ATS" }
+        );
         tx.execute("INSERT INTO applications(id,job_id,platform,submission_mode,status,completed_at,duration_seconds) SELECT ?,id,source,'MANUAL','APPLIED',CURRENT_TIMESTAMP,0 FROM jobs WHERE id=?",params![Uuid::new_v4().to_string(),id])?;
     }
     tx.execute("INSERT INTO audit_logs(id,entity_type,entity_id,event_type,severity,message,details) VALUES(?,'job',?,'job_action','INFO',?,?)",params![Uuid::new_v4().to_string(),id,new,json!({"previous":old}).to_string()])?;

@@ -24,6 +24,7 @@ from app.errors import (
 from app.runtime.middleware import SidecarSecurityMiddleware
 from app.runtime.shutdown import router as shutdown_router
 from app.scheduler import start_schedulers, stop_schedulers
+from app.version import __version__
 from app.ws.telemetry import router as ws_router
 
 
@@ -39,7 +40,7 @@ async def lifespan(app: FastAPI):
 def create_app(token: str | None = None, port: int = 8000, enforce_token: bool = False) -> FastAPI:
     app = FastAPI(
         title="JobSeeker API",
-        version="2.0.1",
+        version=__version__,
         description="JobSeeker local desktop application sidecar API",
         lifespan=lifespan,
     )

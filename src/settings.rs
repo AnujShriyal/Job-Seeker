@@ -2,7 +2,26 @@ use crate::store;
 use crate::Form;
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+fn merge_defaults(target: &mut Map<String, Value>, defaults: &Map<String, Value>) {
+    for (key, default) in defaults {
+        match target.get_mut(key) {
+            Some(Value::Object(inner)) if default.is_object() => {
+                if let Some(default_map) = default.as_object() {
+                    merge_defaults(inner, default_map);
+                }
+            }
+            Some(Value::Null) | None => {
+                target.insert(key.clone(), default.clone());
+            }
+            Some(existing) if default.is_object() && !existing.is_object() => {
+                target.insert(key.clone(), default.clone());
+            }
+            _ => {}
+        }
+    }
+}
 
 pub fn load(db: &Connection) -> Result<Value> {
     let mut v = store::setting(db, "system_settings", json!({}))?;
@@ -22,14 +41,13 @@ pub fn load(db: &Connection) -> Result<Value> {
             "model": "gpt-4o-mini",
             "model_strong": "gpt-4o",
             "monthly_budget_usd": 30.0,
-            "spend_this_month_usd": 0.0
+            "spend_this_month_usd": 0.0,
+            "spend_month": ""
         },
         "inter_application_cooldown_min": [3, 8]
     });
-    for (key, value) in defaults.as_object().unwrap() {
-        if v[key].is_null() {
-            v[key] = value.clone();
-        }
+    if let (Some(map), Some(default_map)) = (v.as_object_mut(), defaults.as_object()) {
+        merge_defaults(map, default_map);
     }
     Ok(v)
 }
@@ -70,6 +88,72 @@ pub fn save(db: &mut Connection, f: &Form) -> Result<()> {
         .filter(|i| f.contains_key(&format!("day{i}")))
         .collect();
     s["working_hours"]["days"] = json!(days);
+
+    // Submission mode and risk-lane opt-ins.
+    let requested_mode = crate::val(f, "mode").trim().to_ascii_lowercase();
+    let mut mode = if requested_mode.is_empty() {
+        s["mode"].as_str().unwrap_or("assisted").to_string()
+    } else {
+        requested_mode
+    };
+    ensure!(
+        mode == "assisted" || mode == "autonomous",
+        "Invalid submission mode"
+    );
+    let autonomous_on = f.contains_key("autonomous_opt_in");
+    let linkedin_on = f.contains_key("linkedin_opt_in");
+    if linkedin_on && s["linkedin_opt_in"] != true {
+        ensure!(
+            crate::val(f, "linkedin_acknowledgment").trim() == "I UNDERSTAND THE RISK",
+            "Type I UNDERSTAND THE RISK to enable the LinkedIn lane"
+        );
+    }
+    if !autonomous_on {
+        mode = "assisted".into();
+    }
+    s["mode"] = json!(mode);
+    s["autonomous_opt_in"] = json!(autonomous_on);
+    s["linkedin_opt_in"] = json!(linkedin_on);
+
+    // Optional LLM provider/model/budget configuration.
+    if [
+        "llm_provider",
+        "llm_model",
+        "llm_model_strong",
+        "llm_monthly_budget_usd",
+    ]
+    .iter()
+    .any(|key| f.contains_key(*key))
+    {
+        ensure!(s["llm"].is_object(), "Invalid LLM settings");
+        let provider = crate::val(f, "llm_provider").trim().to_ascii_lowercase();
+        let model = crate::val(f, "llm_model").trim().to_string();
+        let model_strong = crate::val(f, "llm_model_strong").trim().to_string();
+        let provider_ok = !provider.is_empty()
+            && provider.len() <= 40
+            && provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        ensure!(provider_ok, "Invalid LLM provider");
+        for value in [&model, &model_strong] {
+            ensure!(
+                !value.is_empty() && value.len() <= 120 && !value.chars().any(|c| c.is_control()),
+                "Invalid LLM model"
+            );
+        }
+        let budget: f64 = crate::val(f, "llm_monthly_budget_usd")
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid monthly LLM budget"))?;
+        ensure!(
+            budget.is_finite() && (0.0..=10_000.0).contains(&budget),
+            "Invalid monthly LLM budget"
+        );
+        s["llm"]["provider"] = json!(provider);
+        s["llm"]["model"] = json!(model);
+        s["llm"]["model_strong"] = json!(model_strong);
+        s["llm"]["monthly_budget_usd"] = json!(budget);
+    }
+
     store::put(&tx, "system_settings", &s)?;
     tx.commit()?;
     Ok(())

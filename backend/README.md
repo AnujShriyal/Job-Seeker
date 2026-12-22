@@ -78,10 +78,12 @@ uv run python -m app.cli --port 0
 Output starts with:
 
 ```json
-AUTOJOB_READY {"port": 54321, "token": "...", "pid": 12345}
+AUTOJOB_READY {"port": 54321, "token": "...", "pid": 12345, "version": "2.0.1"}
 ```
 
-To connect the Rust desktop, set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and token.
+To connect the Rust desktop manually, set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and token. Or let the desktop spawn the worker by setting `AUTOJOB_WORKER_PATH` to the built `autojob-core` executable (or placing it beside the desktop executable). The desktop reads `AUTOJOB_READY` itself; `AUTOJOB_DISABLE_WORKER=1` turns auto-spawn off.
+
+Settings saved in the desktop (`system_settings` row) are shared with the worker: submission mode and opt-ins, daily caps, working hours, cooldown, and LLM provider, model names, and monthly budget. Provider API keys remain in the worker's OS keyring (or environment); optional LLM spend is tracked against the persisted monthly budget.
 
 ## Building the worker binary
 

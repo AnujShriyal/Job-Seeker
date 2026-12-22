@@ -7,7 +7,11 @@ import os
 import sys
 
 
-def emit_handshake(port: int, token: str, version: str = "2.0.0") -> None:
+def emit_handshake(port: int, token: str, version: str | None = None) -> None:
+    if version is None:
+        from app.version import __version__
+
+        version = __version__
     payload = {
         "port": port,
         "token": token,
