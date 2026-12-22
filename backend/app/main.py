@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
 def create_app(token: str | None = None, port: int = 8000, enforce_token: bool = False) -> FastAPI:
     app = FastAPI(
         title="JobSeeker API",
-        version="2.0.0",
+        version="2.0.1",
         description="JobSeeker local desktop application sidecar API",
         lifespan=lifespan,
     )

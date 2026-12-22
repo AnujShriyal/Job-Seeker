@@ -2,21 +2,21 @@
 
 ## Architecture
 
-The `jobseeker` binary hosts one local WebView. Its Rust commands render escaped Maud HTML, mutate SQLite state, and extract text from user-selected files. A small JavaScript bridge handles forms, keyboard shortcuts, dialogs, navigation and Tauri events. The WebView has no generic filesystem or shell commands. Rust owns the board clients and optional worker connection.
+The `jobseeker` binary hosts one local WebView. Its Rust commands render escaped Maud HTML, mutate SQLite state, and extract text from user-selected files. A small JavaScript bridge handles forms, keyboard shortcuts, dialogs, navigation, and Tauri events. The WebView has no generic filesystem or shell commands. Rust owns the board clients and optional worker connection. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The default Cargo feature embeds `desktop/ui`. Rebuild after changing those files. Run `cargo run --locked -p jobseeker` from the repository root. Use `cargo fmt --all -- --check` and `cargo test --workspace --locked` to check the workspace.
 
 ## Upgrading and choosing data
 
-Close the old app and back up your data before trying the migration. Windows uses `%LOCALAPPDATA%` as the base directory. Other systems use `$HOME` if `LOCALAPPDATA` is unset.
+Close the old app and back up your data before migration. Windows uses `%LOCALAPPDATA%` as the base directory. Other systems use `$HOME` if `LOCALAPPDATA` is unset.
 
 - The desktop selects `JobSeekerNative/data/autojob.db` if the previous Rust app created it. Otherwise it uses `JobSeeker/data/autojob.db`, the original Windows desktop location.
 - If both exist, the native database takes precedence. The application leaves the other database alone. It never merges records between databases.
 - `AUTOJOB_DATA_DIR` selects a directory, and `AUTOJOB_DB_PATH` selects a filename within it or an absolute database path. Settings shows the active path.
-- A fresh database uses the schema in `src/schema.sql`. Existing databases must contain Alembic revision `3a832ea95481`. Opening the database enables foreign keys and WAL and adds the native discovery ledger if missing.
+- A fresh database uses the schema in `src/schema.sql`. Existing databases must contain the schema revision marker (`alembic_version` row `3a832ea95481`). Opening the database enables foreign keys and WAL and adds the native discovery ledger if missing.
 - Settings creates SQLite backups beside the database. These contain personal information. Back up external résumé PDFs and screenshots separately. To restore, close the application and point `AUTOJOB_DB_PATH` at a working copy of the backup.
 
-To test without your existing data, open a new PowerShell session at the root and run
+To test without your existing data, open a new PowerShell session at the root and run:
 
 ```powershell
 $env:AUTOJOB_DATA_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -26,18 +26,18 @@ cargo run --locked -p jobseeker
 
 ## Everyday use
 
-1. Complete the first seven Profile fields. You can extract text from a text-based PDF or UTF-8 file up to 5 MB into the editable summary. Review it before saving. There is no OCR or automatic verification. Add education, skills, projects, jobs, bullets, certifications and answers in their own sections. List fields take JSON string arrays.
-2. Review the 115 bundled companies in Settings. Enter a company and its provider-specific token to add or update a board. The registry combines overrides with the bundled companies.
-3. Select Discover jobs to check Greenhouse, Lever and Ashby. Scheduling is off initially. The default daily limit is 50 companies, including failed or empty requests. A sweep may use the full allowance. Each company gets one slot per local calendar day and previously unchecked boards go first.
-4. Filter Jobs by title, company, location, stage, board, score or remote status. Shortlisting moves a role to Review. After applying yourself, use Record manual application. That action only writes a history entry.
+1. Complete the first seven Profile fields. You can extract text from a text-based PDF or UTF-8 file up to 5 MB into the editable summary. Review it before saving. There is no OCR or automatic verification. Add education, skills, projects, jobs, bullets, certifications, and answers in their own sections. List fields take JSON string arrays.
+2. Review the bundled companies in Settings. Enter a company and its provider-specific token to add or update a board. The registry combines overrides with the bundled companies.
+3. Select **Discover jobs** to check Greenhouse, Lever, and Ashby. Scheduling is off initially. The default daily limit is 50 companies, including failed or empty requests. A sweep may use the full allowance. Each company gets one slot per local calendar day and previously unchecked boards go first.
+4. Filter Jobs by title, company, location, stage, board, score, or remote status. Shortlisting moves a role to Review. After applying yourself, use **Record manual application**. That action only writes a history entry.
 5. Applications shows history, answers, audit timelines, and available PNG screenshots. Review shows pending approvals. Runs shows audit events. The app checks SQLite for committed changes every three seconds. Discovery also emits native start and finish events. CSV export writes beside the database.
 6. Use Ctrl+K or Cmd+K for quick actions. Theme choice is stored locally.
 
-## Optional partner service
+## Optional Python worker
 
-The default desktop does not spawn a sidecar. Matching, tailoring, browser automation and assisted submission remain separate. To enable the adapter, run a compatible authenticated worker using the same SQLite file. Set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment to the worker's port and secret. Keep the secret out of source control. Configure only one discovery scheduler.
+The desktop does not spawn a worker by default. Matching, tailoring, browser automation, and assisted submission live in the optional Python worker (`backend/`). To enable it, run the worker against the same SQLite file and set `AUTOJOB_PORT` and `AUTOJOB_TOKEN` in the desktop process environment. Keep the secret out of source control. Configure only one discovery scheduler.
 
-Rust sends authenticated requests to fixed endpoints on 127.0.0.1. It does not send the token to the WebView. The Runs screen exposes browser status, launch and close controls. Jobs can request tailoring and assisted form filling. Approval and abort are available for paused runs. Approval can submit a real application. The worker controls the actual result, application limits and automation behavior. Existing model and opt-in settings are preserved. Manage provider keys and model configuration through the partner service.
+Rust sends authenticated requests to fixed endpoints on `127.0.0.1`. It does not send the token to the WebView. The Runs screen exposes browser status, launch, and close controls. Jobs can request tailoring and assisted form filling. Approval and abort are available for paused runs. Approval can submit a real application. The worker controls the actual result, application limits, and automation behavior. Existing model and opt-in settings are preserved. Manage provider keys and model configuration through the worker.
 
 The desktop displays persisted activity and reads attachments within the database directory tree. PDF previews show extracted text. Transient worker WebSocket frames and external attachment paths are not displayed.
 

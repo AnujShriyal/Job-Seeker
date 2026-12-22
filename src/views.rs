@@ -296,7 +296,7 @@ fn profile_view(db: &Connection, p: &store::Profile) -> Result<Markup> {
     })
 }
 fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
-    let s = settings(db)?;
+    let s = settings::load(db)?;
     let boards = discovery::registry(db)?;
     Ok(html! {
     article.card{h2{"Discovery schedule"}

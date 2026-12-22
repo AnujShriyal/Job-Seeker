@@ -1,0 +1,49 @@
+# Architecture
+
+JobSeeker is a local desktop app with three parts on one machine:
+
+1. **Rust core (`src/`, crate `jobseeker-core`)** — all primary desktop logic:
+   - SQLite schema, migrations marker, settings, profile, records, jobs, applications, export, backups
+   - Greenhouse, Lever, and Ashby discovery clients with daily caps and deduplication
+   - Server-rendered Maud views for all screens
+   - Optional authenticated adapter for the Python worker (`partner.rs`)
+
+2. **Tauri 2 desktop shell (`desktop/`)** — native window, embedded UI, IPC commands (`screen`, `change`, `import_resume`), background scheduler, activity polling, and CSP-hardened WebView.
+
+3. **Optional Python worker (`backend/`)** — kept only where Python is essential:
+   - Matching and deterministic tailoring (fact-diff guardrail, Typst résumé PDFs, cover letters)
+   - LLM routing/key handling
+   - Playwright visible browser automation (form filling, Q&A resolution, CAPTCHA human handoff)
+   - JobSpy aggregator lane
+
+The desktop and worker share the same SQLite database (WAL). Data locations:
+- Native database: `%LOCALAPPDATA%\JobSeekerNative\data\autojob.db` if present
+- Otherwise: `%LOCALAPPDATA%\JobSeeker\data\autojob.db`
+- Override with `AUTOJOB_DATA_DIR` and `AUTOJOB_DB_PATH`
+
+## Data flow
+
+- Desktop discovery writes jobs directly to SQLite.
+- The worker polls/updates the same database; the desktop watches `data_version` every 3 seconds and refreshes views.
+- Worker actions are proxied from the desktop over `127.0.0.1` with `AUTOJOB_PORT` + `AUTOJOB_TOKEN` (bearer auth, no redirects, localhost only).
+- Attachments (résumé PDFs, screenshots) are read from inside the database directory tree only.
+
+## Repository layout
+
+```text
+src/
+  lib.rs         public API, path resolution, mutate dispatch
+  settings.rs    settings defaults + validation
+  store.rs       SQLite open/schema, profile, jobs, actions, export
+  records.rs     profile sub-record CRUD (skills, experience, education, ...)
+  discovery.rs   ATS board clients, registry, sweep, dedupe/filters
+  partner.rs     optional worker adapter and artifact previews
+  views.rs       Maud HTML screens
+  schema.sql     base SQLite schema
+  assets/        embedded company registry and offline test fixture
+desktop/
+  src-tauri/     Tauri 2 shell
+  ui/            embedded HTML/CSS/JS bridge
+backend/         optional Python worker (+ tests, fixtures, packaging)
+scripts/         dev.ps1, package.ps1
+```

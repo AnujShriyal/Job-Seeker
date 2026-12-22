@@ -1,7 +1,0 @@
-{
-  "error": {
-    "code": "job_not_found",
-    "message": "Job 123 does not exist",
-    "details": {}
-  }
-}

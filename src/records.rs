@@ -297,21 +297,23 @@ mod tests {
     #[test]
     fn resume_sections_and_bullets_round_trip() -> Result<()> {
         let db = crate::store::open(std::path::Path::new(":memory:"))?;
-        let mut p = crate::store::Profile::default();
-        p.fields = [
-            "Sample",
-            "me@example.org",
-            "123",
-            "City",
-            "State",
-            "Country",
-            "Permit",
-            "",
-            "",
-            "",
-            "Summary",
-        ]
-        .map(String::from);
+        let mut p = crate::store::Profile {
+            fields: [
+                "Sample",
+                "me@example.org",
+                "123",
+                "City",
+                "State",
+                "Country",
+                "Permit",
+                "",
+                "",
+                "",
+                "Summary",
+            ]
+            .map(String::from),
+            ..Default::default()
+        };
         p.save(&db)?;
         Editor::load(&db, ADVANCED, &p.id, Some(p.id.clone()))?.save(&db)?;
         for s in SECTIONS {

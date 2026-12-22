@@ -1,13 +1,13 @@
 mod discovery;
 mod partner;
 mod records;
+mod settings;
 mod store;
 mod views;
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
-use rusqlite::{Connection, DatabaseName};
-use serde_json::{json, Value};
+use rusqlite::DatabaseName;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -16,6 +16,7 @@ use store::Profile;
 use uuid::Uuid;
 
 pub type Form = BTreeMap<String, String>;
+
 fn val<'a>(data: &'a Form, key: &str) -> &'a str {
     data.get(key).map(String::as_str).unwrap_or("")
 }
@@ -34,6 +35,7 @@ pub fn database_path() -> Result<PathBuf> {
     store::open(&path)?;
     Ok(path)
 }
+
 fn resolve(home: &Path, dir: Option<PathBuf>, file: Option<PathBuf>) -> Result<PathBuf> {
     let native = home.join("JobSeekerNative/data");
     let original = home.join("JobSeeker/data");
@@ -47,8 +49,9 @@ fn resolve(home: &Path, dir: Option<PathBuf>, file: Option<PathBuf>) -> Result<P
         .join(file.unwrap_or_else(|| "autojob.db".into()));
     Ok(std::path::absolute(path)?)
 }
+
 pub fn schedule(path: &Path) -> Result<(bool, u64)> {
-    let settings = settings(&store::open(path)?)?;
+    let settings = settings::load(&store::open(path)?)?;
     Ok((
         settings["native_schedule"] == true,
         settings["crawl_interval_minutes"]
@@ -57,8 +60,9 @@ pub fn schedule(path: &Path) -> Result<(bool, u64)> {
             .clamp(1, 1440),
     ))
 }
+
 pub fn discover(path: &Path) -> Result<String> {
-    let limit = settings(&store::open(path)?)?["crawl_max_companies_per_day"]
+    let limit = settings::load(&store::open(path)?)?["crawl_max_companies_per_day"]
         .as_i64()
         .unwrap_or(50)
         .clamp(1, 500);
@@ -73,100 +77,6 @@ pub fn activity_monitor(path: &Path) -> Result<impl FnMut() -> Result<bool>> {
         let next = db.pragma_query_value(None, "data_version", |row| row.get(0))?;
         Ok(std::mem::replace(&mut version, next) != next)
     })
-}
-fn settings(db: &Connection) -> Result<Value> {
-    let mut v = store::setting(db, "system_settings", json!({}))?;
-    ensure!(v.is_object(), "Invalid system settings");
-    let defaults = json!({"native_schedule":false,"crawl_interval_minutes":5,"crawl_max_companies_per_day":50,"daily_caps":{"linkedin":25,"ats":40,"global":20},"mode":"assisted","company_cooldown_days":14,"working_hours":{"start":"08:30","end":"18:30","days":[0,1,2,3,4]},"autonomous_opt_in":false,"linkedin_opt_in":false,"llm":{"provider":"openai","model":"gpt-4o-mini","model_strong":"gpt-4o","monthly_budget_usd":30.0,"spend_this_month_usd":0.0},"inter_application_cooldown_min":[3,8]});
-    for (key, value) in defaults.as_object().unwrap() {
-        if v[key].is_null() {
-            v[key] = value.clone();
-        }
-    }
-    Ok(v)
-}
-fn save_settings(db: &mut Connection, f: &Form) -> Result<()> {
-    let tx = db.transaction()?;
-    let mut s = settings(&tx)?;
-    for (key, max) in [
-        ("crawl_interval_minutes", 1440),
-        ("crawl_max_companies_per_day", 500),
-        ("company_cooldown_days", 365),
-    ] {
-        let n = val(f, key).parse::<i64>()?;
-        ensure!((1..=max).contains(&n), "Invalid {key}");
-        s[key] = json!(n);
-    }
-    s["native_schedule"] = json!(f.contains_key("native_schedule"));
-    ensure!(
-        s["daily_caps"].is_object() && s["working_hours"].is_object(),
-        "Invalid application settings"
-    );
-    for key in ["global", "ats", "linkedin"] {
-        let n = val(f, key).parse::<i64>()?;
-        ensure!((0..=500).contains(&n), "Invalid daily limit");
-        s["daily_caps"][key] = json!(n);
-    }
-    for key in ["start", "end"] {
-        let t = val(f, key);
-        ensure!(
-            regex::Regex::new(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")?.is_match(t),
-            "Invalid time"
-        );
-        s["working_hours"][key] = json!(t);
-    }
-    ensure!(
-        val(f, "start") < val(f, "end"),
-        "Working hours must end after they start"
-    );
-    let days: Vec<_> = (0..7)
-        .filter(|i| f.contains_key(&format!("day{i}")))
-        .collect();
-    s["working_hours"]["days"] = json!(days);
-    store::put(&tx, "system_settings", &s)?;
-    tx.commit()?;
-    Ok(())
-}
-fn board(db: &mut Connection, f: &Form) -> Result<()> {
-    let tx = db.transaction()?;
-    let name = val(f, "company").trim();
-    ensure!(!name.is_empty() && name.len() <= 120, "Enter a company");
-    let same = |b: &Value| {
-        b["company"]
-            .as_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case(name))
-    };
-    let existing = discovery::registry(&tx)?.into_iter().find(same);
-    let mut item = existing.unwrap_or_else(|| json!({"company":name,"providers":[]}));
-    let p = val(f, "provider");
-    if !p.is_empty() {
-        let token = val(f, "token").trim();
-        ensure!(
-            discovery::PROVIDERS.contains(&p) && discovery::valid_token(token),
-            "Invalid provider or board token"
-        );
-        item[discovery::token_key(p)] = json!(token);
-        let providers = item["providers"]
-            .as_array_mut()
-            .context("Invalid provider list")?;
-        if !providers.contains(&json!(p)) {
-            providers.push(json!(p));
-        }
-        item["enabled"] = json!(true);
-    } else {
-        ensure!(
-            item["providers"].as_array().is_some_and(|v| !v.is_empty()),
-            "Unknown company"
-        );
-        item["enabled"] = json!(item["enabled"] == false);
-    }
-    let mut data = store::setting(&tx, "company_sources", json!([]))?;
-    let entries = data.as_array_mut().context("Invalid sources")?;
-    entries.retain(|b| !same(b));
-    entries.push(item);
-    store::put(&tx, "company_sources", &data)?;
-    tx.commit()?;
-    Ok(())
 }
 
 pub fn import_text(encoded: &str) -> Result<String> {
@@ -188,6 +98,7 @@ pub fn render(path: &Path, page: &str, params: &Form) -> Result<String> {
     let db = store::open(path)?;
     Ok(views::screen(&db, path, page, params)?.into_string())
 }
+
 pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
     let mut db = store::open(path)?;
     let id = val(f, "id");
@@ -203,8 +114,8 @@ pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
             profile.save(&db)?;
         }
         "record" | "delete" => records::update(&db, f, action == "delete")?,
-        "settings" => save_settings(&mut db, f)?,
-        "board" => board(&mut db, f)?,
+        "settings" => settings::save(&mut db, f)?,
+        "board" => discovery::update_board(&mut db, f)?,
         "job" => {
             let (old, new) = (val(f, "old"), val(f, "new"));
             ensure!(
@@ -279,7 +190,7 @@ mod tests {
         store::put(
             &db,
             "system_settings",
-            &json!({"crawl_interval_minutes":42}),
+            &serde_json::json!({"crawl_interval_minutes":42}),
         )?;
         let native = root.0.join("JobSeekerNative/data/autojob.db");
         std::fs::create_dir_all(native.parent().unwrap())?;

@@ -1,31 +1,27 @@
-# JobSeeker (repo codename: Auto-Job) — runtime & build artifacts
+# Runtime data and secrets
 data/
 .env
 .env.local
-node_modules/
-.next/
-out/
-target/
-__pycache__/
-*.pyc
 *.db
 *.sqlite3
-desktop/src-tauri/binaries/*.exe
-backend/dist/
-backend/build/
-.coverage
-htmlcov/
-.pytest_cache/
-.ruff_cache/
 
-# Python venvs & tool caches
+# Rust / Tauri build artifacts
+target/
+gen/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/
+
+# Python worker
+__pycache__/
+*.pyc
 .venv/
 venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
+backend/dist/
+backend/build/
 backend/packaging/dist/
 backend/packaging/build/
-
-# staged sidecar resources (built by scripts/package.ps1)
-desktop/src-tauri/resources/

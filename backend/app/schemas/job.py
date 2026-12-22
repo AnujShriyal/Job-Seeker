@@ -1,7 +1,6 @@
 """Canonical Job Schema and API models for JobSeeker.
 
 Defines the standard data contract across Discovery, Matching, Submission, and REST endpoints.
-Keep in parity with core/models/job.py.
 """
 
 from __future__ import annotations
@@ -56,7 +55,7 @@ class ATSProvider(str, Enum):
 
 
 class JobStatus(str, Enum):
-    """Canonical lifecycle — keep in sync with ARCHITECTURE_PLAN.md §5 and DDL."""
+    """Canonical job lifecycle shared by the worker and desktop database."""
     DISCOVERED = "discovered"
     FILTERED_OUT = "filtered_out"
     SCORE_QUEUED = "score_queued"

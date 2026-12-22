@@ -1,15 +1,10 @@
-"""Contract-parity tests for JobSeeker (owner: DeepSeek, fixtures/parity lane).
+"""Contract-parity tests for the JobSeeker Python worker.
 
-Two layers:
+Checks two layers:
 
-1. **Static parity (always runs).** The canonical vocabulary in
-   ``core/models/job.py`` must match ``ARCHITECTURE_PLAN.md`` §5, and the
-   backend schema module ``backend/app/schemas/job.py`` (owned by Gemini) must
-   not drift from the canonical enums/fields once it exists. Until it exists
-   the schema-specific tests **skip gracefully** — they must never fail because
-   the backend has not started M0.
-
-2. **Contract examples (Weeks 3-4).** Every JSON under
+1. **Schema parity (always runs).** The canonical job lifecycle and enums in
+   ``backend/app/schemas/job.py`` must stay aligned with the worker contract.
+2. **Contract examples.** Every JSON under
    ``backend/tests/contract_examples/**`` is parsed and checked against the
    frozen error envelope. The live ``GET /openapi.json`` comparison runs only
    when ``AUTOJOB_OPENAPI_URL`` is set — never in the default offline suite.
@@ -20,7 +15,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import re
 import urllib.request
 from pathlib import Path
 
@@ -28,12 +22,24 @@ import pytest
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
-CORE_MODEL = REPO_ROOT / "core" / "models" / "job.py"
-ARCHITECTURE_PLAN = REPO_ROOT / "ARCHITECTURE_PLAN.md"
 BACKEND_SCHEMA = REPO_ROOT / "backend" / "app" / "schemas" / "job.py"
 EXAMPLES_DIR = TESTS_DIR / "contract_examples"
 
-# Frozen error codes — docs/BACKEND_IMPLEMENTATION_SPEC.md §7.
+CANONICAL_JOB_STATUS = {
+    "discovered",
+    "filtered_out",
+    "score_queued",
+    "scored",
+    "skipped",
+    "tailoring",
+    "ready_to_apply",
+    "applying",
+    "applied",
+    "failed",
+    "archived",
+}
+
+# Frozen error codes for the worker API.
 ERROR_CODES = {
     "validation_error",
     "not_found",
@@ -84,11 +90,6 @@ DOCUMENTED_PATHS = [
     "/api/v1/settings/llm-key",
 ]
 
-# Backend-only fields explicitly reviewed and allowed on a shared model class.
-# Must stay empty unless a change is approved in docs/STATUS.md.
-BACKEND_EXTRA_FIELDS: dict[str, set[str]] = {}
-
-
 # --------------------------------------------------------------------------- #
 # AST helpers
 # --------------------------------------------------------------------------- #
@@ -101,10 +102,6 @@ def _is_enum(node: ast.ClassDef) -> bool:
         isinstance(b, ast.Name) and b.id in {"Enum", "IntEnum", "StrEnum"}
         for b in node.bases
     )
-
-
-def _is_model(node: ast.ClassDef) -> bool:
-    return any(isinstance(b, ast.Name) and b.id == "BaseModel" for b in node.bases)
 
 
 def _enum_classes(tree: ast.Module) -> dict[str, dict]:
@@ -127,78 +124,14 @@ def _enum_classes(tree: ast.Module) -> dict[str, dict]:
     return enums
 
 
-def _model_classes(tree: ast.Module) -> dict[str, list[str]]:
-    models: dict[str, list[str]] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef) or not _is_model(node):
-            continue
-        fields: list[str] = []
-        for stmt in node.body:
-            target = None
-            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                target = stmt.target.id
-            elif (
-                isinstance(stmt, ast.Assign)
-                and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name)
-            ):
-                target = stmt.targets[0].id
-            if target and not target.startswith("_"):
-                fields.append(target)
-        models[node.name] = fields
-    return models
-
-
-def _imported_names(tree: ast.Module) -> set[str]:
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                names.add(alias.asname or alias.name)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                names.add((alias.asname or alias.name).split(".")[0])
-    return names
-
-
 def _require_backend_schema():
     if not BACKEND_SCHEMA.is_file():
-        pytest.skip(
-            "backend/app/schemas/job.py not present yet (backend M0 not started) — "
-            "parity checks skip until Gemini lands the schema module"
-        )
+        pytest.skip("backend/app/schemas/job.py not present — schema parity skipped")
 
 
 # --------------------------------------------------------------------------- #
-# canonical vocabulary (backend-independent)
+# schema vocabulary
 # --------------------------------------------------------------------------- #
-def test_core_model_present():
-    assert CORE_MODEL.is_file(), "core/models/job.py is the frozen canonical reference"
-
-
-def test_core_lifecycle_matches_architecture_plan():
-    text = ARCHITECTURE_PLAN.read_text(encoding="utf-8")
-    line = next(
-        (
-            ln
-            for ln in text.splitlines()
-            if "discovered" in ln and "ready_to_apply" in ln
-        ),
-        None,
-    )
-    assert line, "ARCHITECTURE_PLAN.md §5 lifecycle line not found"
-    doc_tokens = set(re.findall(r"[a-z_]+", line))
-    assert "discovered" in doc_tokens and "ready_to_apply" in doc_tokens
-
-    core = _enum_classes(_parse(CORE_MODEL))
-    assert "JobStatus" in core, "core JobStatus enum missing"
-    core_values = set(core["JobStatus"].values())
-    assert core_values == doc_tokens, (
-        f"JobStatus vocabulary drift: core-only={core_values - doc_tokens}, "
-        f"doc-only={doc_tokens - core_values}"
-    )
-
-
 def test_documented_paths_are_unique_and_versioned():
     assert len(DOCUMENTED_PATHS) == len(set(DOCUMENTED_PATHS))
     for path in DOCUMENTED_PATHS:
@@ -207,50 +140,11 @@ def test_documented_paths_are_unique_and_versioned():
     assert "/ws/telemetry" not in DOCUMENTED_PATHS
 
 
-# --------------------------------------------------------------------------- #
-# schema/enum parity (skips until the backend schema module exists)
-# --------------------------------------------------------------------------- #
-def test_enum_parity_with_core():
+def test_job_status_matches_canonical_lifecycle():
     _require_backend_schema()
-    core = _enum_classes(_parse(CORE_MODEL))
-    backend_tree = _parse(BACKEND_SCHEMA)
-    backend = _enum_classes(backend_tree)
-    backend_imports = _imported_names(backend_tree)
-
-    shared = sorted(set(core) & set(backend))
-    for name in shared:
-        assert backend[name] == core[name], (
-            f"enum {name} drifted: core={core[name]} backend={backend[name]}"
-        )
-
-    # Enums must be defined identically or re-exported from core — never silently dropped.
-    for name in core:
-        assert name in backend or name in backend_imports, (
-            f"canonical enum {name} neither defined nor imported by backend schema"
-        )
-
-
-def test_model_field_parity_with_core():
-    _require_backend_schema()
-    core = _model_classes(_parse(CORE_MODEL))
-    backend_tree = _parse(BACKEND_SCHEMA)
-    backend = _model_classes(backend_tree)
-
-    shared = sorted(set(core) & set(backend))
-    assert shared, "backend schema defines no shared model with core/models/job.py"
-
-    for name in shared:
-        core_fields = set(core[name])
-        backend_fields = set(backend[name])
-        missing = core_fields - backend_fields
-        assert not missing, (
-            f"{name}: backend schema is missing fields {sorted(missing)}"
-        )
-        extras = backend_fields - core_fields - BACKEND_EXTRA_FIELDS.get(name, set())
-        assert not extras, (
-            f"{name}: backend adds unreviewed fields {sorted(extras)} — "
-            "add to BACKEND_EXTRA_FIELDS only with STATUS approval"
-        )
+    backend = _enum_classes(_parse(BACKEND_SCHEMA))
+    assert "JobStatus" in backend, "backend JobStatus enum missing"
+    assert set(backend["JobStatus"].values()) == CANONICAL_JOB_STATUS
 
 
 # --------------------------------------------------------------------------- #

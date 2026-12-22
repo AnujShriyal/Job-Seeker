@@ -1,4 +1,5 @@
 use crate::store::{self, Profile};
+use crate::{val, Form};
 use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use reqwest::{blocking::Client, Url};
@@ -17,8 +18,7 @@ pub fn token_key(p: &str) -> &str {
     }
 }
 pub fn registry(db: &Connection) -> Result<Vec<Value>> {
-    let seed: Value =
-        serde_json::from_str(include_str!("../backend/fixtures/company_registry.json"))?;
+    let seed: Value = serde_json::from_str(include_str!("assets/company_registry.json"))?;
     let mut list = seed["companies"]
         .as_array()
         .context("Missing registry")?
@@ -202,6 +202,48 @@ fn ingest(
     Ok(count)
 }
 
+pub fn update_board(db: &mut Connection, f: &Form) -> Result<()> {
+    let tx = db.transaction()?;
+    let name = val(f, "company").trim();
+    ensure!(!name.is_empty() && name.len() <= 120, "Enter a company");
+    let same = |b: &Value| {
+        b["company"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+    };
+    let existing = registry(&tx)?.into_iter().find(same);
+    let mut item = existing.unwrap_or_else(|| json!({"company": name, "providers": []}));
+    let p = val(f, "provider");
+    if !p.is_empty() {
+        let token = val(f, "token").trim();
+        ensure!(
+            PROVIDERS.contains(&p) && valid_token(token),
+            "Invalid provider or board token"
+        );
+        item[token_key(p)] = json!(token);
+        let providers = item["providers"]
+            .as_array_mut()
+            .context("Invalid provider list")?;
+        if !providers.contains(&json!(p)) {
+            providers.push(json!(p));
+        }
+        item["enabled"] = json!(true);
+    } else {
+        ensure!(
+            item["providers"].as_array().is_some_and(|v| !v.is_empty()),
+            "Unknown company"
+        );
+        item["enabled"] = json!(item["enabled"] == false);
+    }
+    let mut data = store::setting(&tx, "company_sources", json!([]))?;
+    let entries = data.as_array_mut().context("Invalid sources")?;
+    entries.retain(|b| !same(b));
+    entries.push(item);
+    store::put(&tx, "company_sources", &data)?;
+    tx.commit()?;
+    Ok(())
+}
+
 // Reserve the daily slot before I/O, including empty boards and timeouts.
 fn reserve(db: &Connection, name: &str, limit: i64) -> Result<bool> {
     Ok(db.execute("INSERT INTO native_visits(day,company) SELECT date('now','localtime'),? WHERE (SELECT count(*) FROM native_visits WHERE day=date('now','localtime'))<? ON CONFLICT DO NOTHING",params![name,limit])?==1)
@@ -342,9 +384,7 @@ mod tests {
         assert_eq!(list.len(), n + 1);
         assert_eq!(list[0]["ashby"], "acorns");
         assert_eq!(list[0]["enabled"], false);
-        let ashby: Value = serde_json::from_str(include_str!(
-            "../backend/fixtures/ashby/amplitude_board.json"
-        ))?;
+        let ashby: Value = serde_json::from_str(include_str!("assets/amplitude_board.json"))?;
         assert!(ingest(&mut db, "Amplitude", "ashby", &ashby, &Profile::default())? > 0);
         let lever = json!([{"text":"Dev","hostedUrl":"https://jobs.lever.co/example/123","categories":{"location":"Paris"},"createdAt":1600000000000_i64}]);
         assert_eq!(
