@@ -3,6 +3,7 @@ mod partner;
 mod records;
 mod settings;
 mod store;
+mod ui;
 mod views;
 
 use anyhow::{bail, ensure, Context, Result};

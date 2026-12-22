@@ -131,13 +131,17 @@ pub struct Job {
     pub location: String,
     pub status: String,
     pub score: Option<f64>,
-
     pub source: String,
     pub date: String,
+    pub workplace: String,
+    pub salary: Option<String>,
+    pub fresh: bool,
 }
 pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
     let mut s = db.prepare(
-        "SELECT id,title,company,location,status,match_score,source,date_discovered FROM jobs
+        "SELECT id,title,company,location,status,match_score,source,date_discovered,
+                workplace_type,salary_info,date_discovered >= datetime('now','-1 day')
+ FROM jobs
  WHERE (?1='' OR instr(lower(company||' '||title||' '||location),lower(?1))>0)
  AND (?2='' OR status=?2) AND (NOT ?3 OR workplace_type='remote')
  AND (?4='' OR source=?4) AND (?5=0 OR match_score>=?5)
@@ -161,9 +165,11 @@ pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
                 location: r.get(3)?,
                 status: r.get(4)?,
                 score: r.get(5)?,
-
                 source: r.get(6)?,
                 date: r.get(7)?,
+                workplace: r.get(8)?,
+                salary: r.get(9)?,
+                fresh: r.get(10)?,
             })
         },
     )?;

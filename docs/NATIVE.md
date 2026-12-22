@@ -2,9 +2,9 @@
 
 ## Architecture
 
-The `jobseeker` binary hosts one local WebView. Its Rust commands render escaped Maud HTML, mutate SQLite state, and extract text from user-selected files. A small JavaScript bridge handles forms, keyboard shortcuts, dialogs, navigation, and Tauri events. The WebView has no generic filesystem or shell commands. Rust owns the board clients and optional worker connection. See [ARCHITECTURE.md](ARCHITECTURE.md).
+The `jobseeker` binary hosts one local WebView. Its Rust commands render escaped Maud HTML for the entire application shell, sidebar, screens, and dialogs; mutate SQLite state; and extract text from user-selected files. A small JavaScript bridge handles forms, keyboard shortcuts, dialogs, navigation, theme and sidebar state, command palette filtering, job detail tabs, onboarding steps, and Tauri events. The WebView has no generic filesystem or shell commands. Rust owns the board clients and optional worker connection. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The default Cargo feature embeds `desktop/ui`. Rebuild after changing those files. Run `cargo run --locked -p jobseeker` from the repository root. Use `cargo fmt --all -- --check` and `cargo test --workspace --locked` to check the workspace.
+The default Cargo feature embeds `desktop/ui`. Rebuild after changing those files. `desktop/ui/index.html` and `boot.js` provide the minimal scaffold and pre-paint theme/sidebar bootstrap; `app.css` holds the Graphite & Amber design system with self-hosted `fonts/` (Instrument Serif, Manrope, JetBrains Mono), and `bridge.js` wires interactions to the Rust IPC commands. There is no inline script or style, so the CSP stays strict. Run `cargo run --locked -p jobseeker` from the repository root. Use `cargo fmt --all -- --check` and `cargo test --workspace --locked` to check the workspace.
 
 ## Upgrading and choosing data
 
@@ -31,7 +31,7 @@ cargo run --locked -p jobseeker
 3. Select **Discover jobs** to check Greenhouse, Lever, and Ashby. Scheduling is off initially. The default daily limit is 50 companies, including failed or empty requests. A sweep may use the full allowance. Each company gets one slot per local calendar day and previously unchecked boards go first.
 4. Filter Jobs by title, company, location, stage, board, score, or remote status. Shortlisting moves a role to Review. After applying yourself, use **Record manual application**. That action only writes a history entry.
 5. Applications shows history, answers, audit timelines, and available PNG screenshots. Review shows pending approvals. Runs shows audit events. The app checks SQLite for committed changes every three seconds. Discovery also emits native start and finish events. CSV export writes beside the database.
-6. Use Ctrl+K or Cmd+K for quick actions. Theme choice is stored locally.
+6. Use Ctrl+K or Cmd+K for quick actions. The Graphite & Amber theme offers dark and warm light palettes, and you can collapse the sidebar to icons only. Theme and sidebar choices are stored locally. Onboarding is available from the empty dashboard and guides you through the profile, boards, discovery, and first review steps.
 
 ## Optional Python worker
 

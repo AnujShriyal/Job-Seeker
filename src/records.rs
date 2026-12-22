@@ -170,28 +170,53 @@ impl Editor {
 
     fn markup(&self) -> Markup {
         html! {
-        form.grid data-action="record"{
-        input type="hidden" name="table" value=(self.section.table);
-        input type="hidden" name="owner" value=(self.owner);
-        input type="hidden" name="id" value=(self.id.as_deref().unwrap_or(""));
-        @for field in &self.fields {
-        label{(field.name.replace('_'," "))
-        @if field.kind=="BOOLEAN"{
-        input type="checkbox" name=(field.name) value="1" checked[field.value=="1"];
-        }@else if field.kind=="JSON"{
-        input name=(field.name) value=(field.value) required;small{"List of strings, e.g. [\"Rust\", \"SQL\"]"}
-        }@else if field.kind=="TEXT"{
-        textarea name=(field.name) rows="2"{(field.value)}
-        }@else{
-        input name=(field.name) value=(field.value) required[field.required && field.name!="action_verb"];
-        }
-        }
-        }
-        div.actions{button.primary{"Save record"}
-        @if self.id.is_some()&&self.section.table!=ADVANCED.table{
-        button.danger type="submit" data-command="delete" formnovalidate data-confirm="Delete this record and any linked bullets?"{"Delete"}
-        }}
-        }
+            form.record-form data-action="record" {
+                input type="hidden" name="table" value=(self.section.table);
+                input type="hidden" name="owner" value=(self.owner);
+                input type="hidden" name="id" value=(self.id.as_deref().unwrap_or(""));
+                div.form-grid {
+                    @for field in &self.fields {
+                        @let label = field.name.replace('_', " ");
+                        @if field.kind == "BOOLEAN" {
+                            label.field-group.field-toggle {
+                                span.field-label{(label)}
+                                span.check-row {
+                                    input type="checkbox" name=(field.name) value="1" checked[field.value == "1"];
+                                    span{"Enabled"}
+                                }
+                            }
+                        } @else if field.kind == "JSON" {
+                            label.field-group {
+                                span.field-label{(label)}
+                                input.field name=(field.name) value=(field.value) required;
+                                small.field-hint{"JSON list of strings, e.g. [\"Rust\", \"SQL\"]"}
+                            }
+                        } @else if field.kind == "TEXT" {
+                            label.field-group.span-2 {
+                                span.field-label{(label)}
+                                textarea.field name=(field.name) rows="3"{(field.value)}
+                            }
+                        } @else {
+                            label.field-group {
+                                span.field-label{(label)}
+                                input.field name=(field.name) value=(field.value) required[field.required && field.name != "action_verb"];
+                            }
+                        }
+                    }
+                }
+                div.form-actions.record-actions {
+                    button.btn.btn-primary.btn-sm type="submit" {
+                        (crate::ui::icon("save", "icon icon-xs"))
+                        " Save record"
+                    }
+                    @if self.id.is_some() && self.section.table != ADVANCED.table {
+                        button.btn.btn-danger.btn-sm type="submit" data-command="delete" formnovalidate data-confirm="Delete this record and any linked bullets?" {
+                            (crate::ui::icon("x", "icon icon-xs"))
+                            " Delete"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -258,10 +283,28 @@ pub fn update(db: &Connection, f: &Form, delete: bool) -> Result<()> {
 }
 pub fn show(db: &Connection, owner: &str) -> Result<Markup> {
     Ok(html! {
-    details.card{summary{"Citizenship, salary and notice period"}(Editor::load(db,ADVANCED,owner,Some(owner.into()))?.markup())}
-    @for s in SECTIONS{
-    details.card{summary{(s.table.replace('_'," "))}(list(db,s,owner)?)}
-    }
+        div.records-list {
+            details.record-section {
+                summary.record-summary {
+                    span.record-summary-title{"Citizenship, salary and notice period"}
+                    (crate::ui::icon("chevron-down", "icon icon-sm record-chevron"))
+                }
+                div.record-body {
+                    (Editor::load(db, ADVANCED, owner, Some(owner.into()))?.markup())
+                }
+            }
+            @for s in SECTIONS {
+                details.record-section {
+                    summary.record-summary {
+                        span.record-summary-title{(s.table.replace('_', " "))}
+                        (crate::ui::icon("chevron-down", "icon icon-sm record-chevron"))
+                    }
+                    div.record-body {
+                        (list(db, s, owner)?)
+                    }
+                }
+            }
+        }
     })
 }
 fn list(db: &Connection, s: Section, owner: &str) -> Result<Markup> {
@@ -271,25 +314,44 @@ fn list(db: &Connection, s: Section, owner: &str) -> Result<Markup> {
         s.table, s.owner
     ))?;
     let mut rows = stmt.query([owner])?;
-    let mut out = String::new();
+    let mut items = Vec::new();
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
         let title: String = r.get(1)?;
-        out.push_str(
-            &html! {
-            details{summary{(title)}(Editor::load(db,s,owner,Some(id.clone()))?.markup())
-            @if matches!(s.table,"projects"|"work_experiences"){
-            h3{"Bullets"}
-            (list(db,bullets(if s.table=="projects"{"project_id"}else{"experience_id"}),&id)?)
+        items.push(html! {
+            details.record-item {
+                summary.record-item-summary {
+                    span.record-item-title{(title)}
+                    (crate::ui::icon("chevron-down", "icon icon-sm record-chevron"))
+                }
+                div.record-item-body {
+                    (Editor::load(db, s, owner, Some(id.clone()))?.markup())
+                    @if matches!(s.table, "projects" | "work_experiences") {
+                        div.record-subsection {
+                            h3.record-subtitle{"Bullets"}
+                            (list(db, bullets(if s.table == "projects" { "project_id" } else { "experience_id" }), &id)?)
+                        }
+                    }
+                }
             }
-            }
-            }
-            .into_string(),
-        );
+        });
     }
-    Ok(
-        html! {(maud::PreEscaped(out)) details{summary{"+ Add record"}(Editor::load(db,s,owner,None)?.markup())}},
-    )
+    Ok(html! {
+        div.record-items {
+            @for item in items {
+                (item)
+            }
+        }
+        details.record-add {
+            summary.record-add-summary {
+                (crate::ui::icon("sparkles", "icon icon-xs"))
+                span{"Add record"}
+            }
+            div.record-item-body {
+                (Editor::load(db, s, owner, None)?.markup())
+            }
+        }
+    })
 }
 #[cfg(test)]
 mod tests {

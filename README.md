@@ -14,7 +14,7 @@ JobSeeker is a local desktop application built with **Rust + Tauri 2**. Discover
 cargo run --locked -p jobseeker
 ```
 
-The application embeds its UI (`desktop/ui`). No development server, Node packages, or Python interpreter are required for the desktop alone. On Windows you can also run `scripts/dev.ps1`.
+The application embeds its Graphite & Amber UI (`desktop/ui`, with screens rendered from Rust Maud templates). No development server, Node packages, or Python interpreter are required for the desktop alone. On Windows you can also run `scripts/dev.ps1`.
 
 ## Verify and package
 

@@ -1,34 +1,35 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JobSeeker</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<script src="boot.js"></script>
 <link rel="stylesheet" href="app.css">
 <script defer src="bridge.js"></script>
 </head>
 <body>
-<aside>
-<div class="brand"><span>J</span>JobSeeker</div>
-<nav aria-label="Main">
-<button data-view="dashboard">Dashboard</button>
-<button data-view="jobs">Jobs</button>
-<button data-view="review">Review</button>
-<button data-view="applications">Applications</button>
-<button data-view="runs">Runs</button>
-<button data-view="profile">Profile</button>
-<button data-view="settings">Settings</button>
-</nav>
-<footer>
-<button id="palette">Quick actions <kbd>Ctrl K</kbd></button>
-<button id="theme">Change theme</button>
-<small id="activity">Local workspace</small>
-</footer>
-</aside>
-<main id="main" tabindex="-1"><p>Opening workspace…</p></main>
+<div id="app">
+  <div class="boot-screen">
+    <span class="boot-mark" aria-hidden="true"></span>
+    <p>Opening workspace…</p>
+  </div>
+</div>
 <output role="status" hidden></output>
-<dialog id="viewer"><button class="close">Close</button><div></div></dialog>
-<dialog id="actions"><button class="close">Close</button><h2>Quick actions</h2><input type="search" placeholder="Find a page or action" aria-label="Quick actions"><nav></nav></dialog>
-<dialog id="confirmation"><p></p><form method="dialog"><button value="cancel">Cancel</button><button class="primary" value="confirm">Confirm</button></form></dialog>
+<dialog id="viewer" class="modal viewer-modal">
+  <div class="modal-head">
+    <span class="modal-title">Preview</span>
+    <button class="btn btn-outline btn-sm close" type="button">Close</button>
+  </div>
+  <div class="viewer-body"></div>
+</dialog>
+<dialog id="confirmation" class="modal confirm-modal">
+  <p id="confirm-text"></p>
+  <form method="dialog" class="modal-actions">
+    <button class="btn btn-outline btn-sm" value="cancel" type="submit">Cancel</button>
+    <button class="btn btn-primary btn-sm" value="confirm" type="submit">Confirm</button>
+  </form>
+</dialog>
 </body>
 </html>

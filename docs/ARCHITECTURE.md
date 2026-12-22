@@ -8,7 +8,7 @@ JobSeeker is a local desktop app with three parts on one machine:
    - Server-rendered Maud views for all screens
    - Optional authenticated adapter for the Python worker (`partner.rs`)
 
-2. **Tauri 2 desktop shell (`desktop/`)** — native window, embedded UI, IPC commands (`screen`, `change`, `import_resume`), background scheduler, activity polling, and CSP-hardened WebView.
+2. **Tauri 2 desktop shell (`desktop/`)** — native window, embedded UI, IPC commands (`screen`, `change`, `import_resume`), background scheduler, activity polling, and CSP-hardened WebView. The full application shell (sidebar, pages, dialogs) is rendered by Rust Maud templates; `desktop/ui` supplies the Graphite & Amber stylesheet, self-hosted fonts, and the interaction bridge.
 
 3. **Optional Python worker (`backend/`)** — kept only where Python is essential:
    - Matching and deterministic tailoring (fact-diff guardrail, Typst résumé PDFs, cover letters)
@@ -38,12 +38,13 @@ src/
   records.rs     profile sub-record CRUD (skills, experience, education, ...)
   discovery.rs   ATS board clients, registry, sweep, dedupe/filters
   partner.rs     optional worker adapter and artifact previews
-  views.rs       Maud HTML screens
+  ui.rs          shared Maud presentation primitives (logo, icons, chips, headers)
+  views.rs       Maud HTML shell and screens
   schema.sql     base SQLite schema
   assets/        embedded company registry and offline test fixture
 desktop/
   src-tauri/     Tauri 2 shell
-  ui/            embedded HTML/CSS/JS bridge
+  ui/            embedded HTML scaffold, Graphite & Amber CSS, self-hosted fonts, JS bridge
 backend/         optional Python worker (+ tests, fixtures, packaging)
 scripts/         dev.ps1, package.ps1
 ```
