@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -83,6 +84,7 @@ def test_health_uses_persisted_caps_and_schema_version(isolated_settings):
     save_settings(db, data)
 
     health = get_health(db)
+    assert health.explicit_submission_mode
     assert health.version == "2.0.1"
     assert health.runtime is not None
     assert health.runtime.schema_version == "3a832ea95481"
@@ -399,3 +401,44 @@ async def test_llm_router_uses_persisted_model_and_budget(monkeypatch):
     })
     assert await llm_router.complete(llm_router.TaskKind.QA_ANSWER, []) == "ok"
     assert len(seen) == 2
+
+
+def test_explicit_assisted_request_overrides_autonomous_settings(isolated_settings):
+    db = isolated_settings
+    save_settings(db, dict(DEFAULT_SETTINGS, mode="autonomous", autonomous_opt_in=True))
+    job = _job(db)
+    job.match_score = 80
+    db.commit()
+    try:
+        with pytest.raises(AppException):
+            start_application(job.id, BackgroundTasks(), db=db, requested_mode="autonomous")
+        job.match_score = 98
+        db.commit()
+        result = start_application(job.id, BackgroundTasks(), db=db, requested_mode="assisted")
+        assert db.get(Application, result.application_id).submission_mode == "ASSISTED_REVIEW"
+    finally:
+        db.query(Application).filter(Application.job_id == job.id).delete()
+        db.delete(job)
+        db.commit()
+
+
+@pytest.mark.asyncio
+async def test_crawler_requires_explicit_worker_ownership(monkeypatch):
+    from app import scheduler
+
+    async def idle(*args):
+        await asyncio.sleep(60)
+
+    for name in ("crawl_loop", "match_loop", "apply_loop"):
+        monkeypatch.setattr(scheduler, name, idle)
+    monkeypatch.delenv("AUTOJOB_WORKER_DISCOVERY", raising=False)
+    for expected in ("idle", "running"):
+        try:
+            scheduler.start_schedulers()
+            assert scheduler.scheduler_state() == {
+                "crawl": expected, "match": "running", "apply": "running"
+            }
+        finally:
+            scheduler.stop_schedulers()
+            await asyncio.sleep(0)
+        monkeypatch.setenv("AUTOJOB_WORKER_DISCOVERY", "1")

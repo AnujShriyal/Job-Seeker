@@ -42,6 +42,7 @@ class RuntimeInfo(BaseModel):
 
 
 class HealthResponse(BaseModel):
+    explicit_submission_mode: bool = True
     status: str = "ok"
     db: bool = True
     browser: BrowserHealth = Field(default_factory=BrowserHealth)

@@ -32,10 +32,22 @@ impl Desktop {
         };
         let monitor_path = db.clone();
         let updates = app.clone();
+        let scheduler = state.tx.clone();
+        let mut paused = core::worker_crawls();
         std::thread::spawn(move || {
+            let mut worker = String::new();
             if let Ok(mut changed) = core::activity_monitor(&monitor_path) {
                 loop {
                     std::thread::sleep(Duration::from_secs(3));
+                    if paused != core::worker_crawls() {
+                        paused = core::worker_crawls();
+                        let _ = scheduler.send(Task::Reconfigure);
+                    }
+                    let next = core::worker_status();
+                    if next != worker {
+                        worker = next;
+                        let _ = updates.emit("worker-status", (&worker, core::worker_enabled()));
+                    }
                     if changed().unwrap_or(false) {
                         let _ = updates.emit("activity-changed", ());
                     }
@@ -46,7 +58,10 @@ impl Desktop {
         std::thread::spawn(move || {
             let mut initial = true;
             loop {
-                let (automatic, mins) = core::schedule(&db).unwrap_or((false, 5));
+                let (automatic, mins) = core::schedule(&db).unwrap_or_else(|err| {
+                    let _ = app.emit("discovery-finished", format!("Schedule unavailable: {err}"));
+                    (false, 5)
+                });
                 let wait = if automatic && initial {
                     Duration::ZERO
                 } else {
@@ -110,7 +125,7 @@ async fn change(state: State<'_, Desktop>, action: String, fields: Form) -> Resu
 }
 #[tauri::command]
 async fn import_resume(encoded: String) -> Result<String, String> {
-    blocking(move || core::import_text(&encoded)).await
+    blocking(move || core::import_draft(&encoded)).await
 }
 fn main() {
     let app = tauri::Builder::default()

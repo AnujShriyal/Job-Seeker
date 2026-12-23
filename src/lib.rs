@@ -1,6 +1,7 @@
 mod discovery;
 mod partner;
 mod records;
+mod resume;
 mod settings;
 mod store;
 mod ui;
@@ -55,6 +56,11 @@ pub fn start_worker(data_dir: &Path, resource_dir: Option<&Path>) {
     partner::start_sidecar(data_dir, resource_dir);
 }
 
+pub use partner::{enabled as worker_enabled, worker_crawls};
+pub fn worker_status() -> String {
+    partner::status()
+}
+
 pub fn stop_worker() {
     partner::shutdown_sidecar();
 }
@@ -62,7 +68,7 @@ pub fn stop_worker() {
 pub fn schedule(path: &Path) -> Result<(bool, u64)> {
     let settings = settings::load(&store::open(path)?)?;
     Ok((
-        settings["native_schedule"] == true,
+        settings["native_schedule"] == true && !partner::worker_crawls(),
         settings["crawl_interval_minutes"]
             .as_u64()
             .unwrap_or(5)
@@ -71,6 +77,7 @@ pub fn schedule(path: &Path) -> Result<(bool, u64)> {
 }
 
 pub fn discover(path: &Path) -> Result<String> {
+    ensure!(!partner::worker_crawls(),"Discovery is managed by the external worker. Disable AUTOJOB_WORKER_DISCOVERY to use desktop discovery.");
     let limit = settings::load(&store::open(path)?)?["crawl_max_companies_per_day"]
         .as_i64()
         .unwrap_or(50)
@@ -91,6 +98,7 @@ pub fn activity_monitor(path: &Path) -> Result<impl FnMut() -> Result<bool>> {
 pub fn import_text(encoded: &str) -> Result<String> {
     ensure!(encoded.len() <= 7_000_000, "Select a file under 5 MB");
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    ensure!(bytes.len() <= 5_000_000, "Select a file under 5 MB");
     let text = if bytes.starts_with(b"%PDF-") {
         pdf_extract::extract_text_from_mem(&bytes)?
     } else {
@@ -103,6 +111,12 @@ pub fn import_text(encoded: &str) -> Result<String> {
     Ok(text)
 }
 
+pub fn import_draft(encoded: &str) -> Result<String> {
+    Ok(serde_json::to_string(&resume::draft(&import_text(
+        encoded,
+    )?))?)
+}
+
 pub fn render(path: &Path, page: &str, params: &Form) -> Result<String> {
     let db = store::open(path)?;
     Ok(views::screen(&db, path, page, params)?.into_string())
@@ -113,16 +127,43 @@ pub fn mutate(path: &Path, action: &str, f: &Form) -> Result<String> {
     let id = val(f, "id");
     match action {
         "profile" => {
-            let mut profile = Profile::load(&db)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut profile = Profile::load(&tx)?;
             for (i, field) in profile.fields.iter_mut().enumerate() {
                 *field = val(f, &format!("f{i}")).trim().into();
             }
             profile.sponsor = f.contains_key("sponsor");
             profile.remote = f.contains_key("remote");
             profile.relocate = f.contains_key("relocate");
-            profile.save(&db)?;
+            if let Some(keywords) = f.get("resume_keywords") {
+                let skills: Vec<_> = keywords
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                ensure!(
+                    skills.len() <= 100 && skills.iter().all(|s| s.len() <= 60),
+                    "Use up to 100 short skill keywords"
+                );
+                ensure!(
+                    profile.prefs.is_null() || profile.prefs.is_object(),
+                    "Invalid profile preferences"
+                );
+                profile.prefs["resume_keywords"] = serde_json::json!(skills);
+            }
+            profile.save(&tx)?;
+            let count = discovery::rescore(&tx)?;
+            tx.commit()?;
+            return Ok(format!("Profile saved · {count} jobs recalculated"));
         }
-        "record" | "delete" => records::update(&db, f, action == "delete")?,
+        "record" | "delete" => {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            records::update(&tx, f, action == "delete")?;
+            if matches!(val(f, "table"), "skills" | "candidate_profiles") {
+                discovery::rescore(&tx)?;
+            }
+            tx.commit()?;
+        }
         "settings" => settings::save(&mut db, f)?,
         "board" => discovery::update_board(&mut db, f)?,
         "job" => {
@@ -215,7 +256,10 @@ mod tests {
         let root = TestDir::new()?;
         let path = root.0.join("test.db");
         let empty = Form::new();
-        assert!(render(&path, "home", &empty)?.contains("Set up your profile"));
+        let onboarding = render(&path, "home", &empty)?;
+        assert!(
+            onboarding.contains("data-ob-step") && onboarding.contains("name=\"resume_keywords\"")
+        );
         assert!(mutate(&path, "profile", &empty).is_err());
         let profile = form(&[
             ("f0", "<b>Test</b>"),
@@ -256,7 +300,30 @@ mod tests {
             ("last_used_year", "2026"),
             ("aliases", "[]"),
         ]);
+        db.execute_batch(r#"INSERT INTO jobs(id,fingerprint,source,source_url,canonical_url,title,company,
+            location,workplace_type,skills_required,description_clean,application_type,ats_provider,
+            application_url,status,match_reasons,metadata)
+            VALUES ('job','hash','lever','https://example.org','https://example.org','Rust Developer',
+            'Acme','Remote','remote','[]','Build systems','ats_direct','lever',
+            'https://example.org','discovered','[]','{"filter_reason":null}')"#)?;
+        let score = || {
+            db.query_row("SELECT match_score FROM jobs WHERE id='job'", [], |r| {
+                r.get::<_, Option<f64>>(0)
+            })
+        };
         mutate(&path, "record", &record)?;
+        assert_eq!(score()?, Some(30.0));
+        let skill_id: String = db.query_row("SELECT id FROM skills", [], |r| r.get(0))?;
+        mutate(
+            &path,
+            "delete",
+            &form(&[("table", "skills"), ("owner", &p.id), ("id", &skill_id)]),
+        )?;
+        assert_eq!(score()?, None);
+        let mut updated = profile.clone();
+        updated.insert("resume_keywords".into(), "Rust".into());
+        mutate(&path, "profile", &updated)?;
+        assert_eq!(score()?, Some(30.0));
         assert!(render(&path, "profile", &empty)?.contains("Rust"));
         assert!(mutate(
             &path,
@@ -447,7 +514,15 @@ mod tests {
         )
         .is_err());
         let dashboard = render(&path, "dashboard", &Form::new())?;
-        assert!(dashboard.contains("sparkline"));
+        assert!(dashboard.contains("discovery-chart"));
+        assert_eq!(dashboard.matches("class=\"chart-column\"").count(), 7);
+        let history = render(
+            &path,
+            "dashboard",
+            &form(&[("period", "28"), ("offset", "-7")]),
+        )?;
+        assert!(history.contains("data-period=\"28\" aria-pressed=\"true\""));
+        assert!(history.contains("0 in selected period"));
         let settings_page = render(&path, "settings", &Form::new())?;
         for field in [
             "name=\"mode\"",

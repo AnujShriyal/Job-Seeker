@@ -4,6 +4,10 @@ use maud::{html, Markup, PreEscaped};
 
 pub fn icon(name: &str, class: &str) -> Markup {
     let paths = match name {
+        "bell" => r#"<path d="M18 8a6 6 0 0 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21h4"/>"#,
+        "calendar" => {
+            r#"<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 10h18"/>"#
+        }
         "layout-dashboard" => {
             r#"<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>"#
         }
@@ -140,7 +144,7 @@ pub fn icon(name: &str, class: &str) -> Markup {
     ))
 }
 
-/// The JobSeeker wordmark mark: amber rounded tile, inset graphite square, centre ember.
+/// The compact JobSeeker mark used in the collapsed sidebar.
 pub fn logo() -> Markup {
     PreEscaped(
         r#"<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" width="28" height="28" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="js-mark" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" class="logo-stop-a"/><stop offset="100%" class="logo-stop-b"/></linearGradient></defs><rect width="28" height="28" rx="9" fill="url(#js-mark)"/><rect x="5" y="5" width="18" height="18" rx="5" class="logo-inner"/><circle cx="14" cy="14" r="3" class="logo-dot"/></svg></span>"#

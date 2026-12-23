@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,7 +24,19 @@
   </div>
   <div class="viewer-body"></div>
 </dialog>
+<dialog id="resume-review" class="modal viewer-modal" aria-labelledby="review-title">
+  <form method="dialog">
+    <div class="modal-head"><strong id="review-title" class="modal-title">Review résumé suggestions</strong><span id="selection-count" aria-live="polite"></span></div>
+    <p>Only checked fields will change. Save your profile to keep the changes.</p>
+    <div class="viewer-body"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm close">Cancel</button>
+      <button class="btn btn-primary btn-sm" type="submit" value="apply">Use checked fields</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="confirmation" class="modal confirm-modal">
+  <h2 id="confirm-title" class="modal-title"></h2>
   <p id="confirm-text"></p>
   <form method="dialog" class="modal-actions">
     <button class="btn btn-outline btn-sm" value="cancel" type="submit">Cancel</button>

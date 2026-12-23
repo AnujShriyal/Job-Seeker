@@ -137,11 +137,10 @@ class ApplicationEngine:
             )
 
         # 3. Daily caps check (persisted Settings values; 0 means no applications).
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         active_statuses = ["SUBMITTED", "APPLIED", "PAUSED_FOR_REVIEW", "QUEUED", "STARTING", "AUTOFILLING"]
         def _count(lane: str) -> int:
             stmt = select(func.count(Application.id)).where(
-                Application.started_at >= today_start,
+                func.date(Application.started_at, "localtime") == func.date("now", "localtime"),
                 Application.status.in_(active_statuses),
             )
             if exclude_application_id:

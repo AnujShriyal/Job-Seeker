@@ -85,8 +85,15 @@ async function show(page, query = {}, keep = false) {
   }
 }
 
-function confirmChange(text) {
+function confirmChange(text, button) {
   const modal = $("#confirmation");
+  const submits = button.dataset.mode === "autonomous" || button.dataset.op === "approve";
+  const confirm = modal.querySelector('[value="confirm"]');
+  confirm.textContent = button.textContent.trim() || "Confirm";
+  confirm.classList.toggle("btn-danger", submits);
+  confirm.classList.toggle("btn-primary", !submits);
+  modal.querySelector("#confirm-title").textContent = submits ? "Submit to employer?" :
+    button.dataset.mode === "assisted" ? "Assisted review" : "Confirm action";
   modal.querySelector("#confirm-text").textContent = text;
   modal.returnValue = "cancel";
   modal.showModal();
@@ -108,7 +115,7 @@ function preview(text, kind) {
 
 async function change(button, action, fields) {
   if (button.disabled) return;
-  if (button.dataset.confirm && !await confirmChange(button.dataset.confirm)) return;
+  if (button.dataset.confirm && !await confirmChange(button.dataset.confirm, button)) return;
   button.disabled = true;
   const version = serial;
   try {
@@ -306,7 +313,15 @@ document.addEventListener("submit", event => {
   change(submitter, action, fields);
 });
 
-document.addEventListener("click", event => {
+function jumpTo(id) {
+  const target = document.getElementById(id);
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:"start"});
+}
+
+document.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.matches(".close")) {
@@ -323,15 +338,28 @@ document.addEventListener("click", event => {
   const palette = $("#actions");
   if (palette && palette.contains(button)) closePalette();
   const { view, id, detail, page, paused, action, ...rest } = button.dataset;
-  if (view) return show(view, id ? { id } : {});
+  if (button.dataset.period || button.dataset.offset) {
+    return show("dashboard", { ...params, ...button.dataset }, true);
+  }
+  if (button.dataset.jump) return jumpTo(button.dataset.jump);
+  if (view) {
+    await show(view, id ? { id } : {});
+    if (button.dataset.section) jumpTo(button.dataset.section);
+    return;
+  }
   if (page != null) return show(current, { ...params, page, id: "" });
   if (paused != null) return show(current, { ...params, paused });
-  if (detail != null) return show(current, { ...params, id: detail });
+  if (detail != null) {
+    await show(current, { ...params, id: detail });
+    if (current === "review") jumpTo(detail ? "job-detail" : "shortlist");
+    return;
+  }
   if (action) change(button, action, { ...rest, id: id || "" });
 });
 
 document.addEventListener("input", event => {
   const input = event.target;
+  input.closest(".settings-form")?.classList.add("edited");
   if (!(input instanceof HTMLInputElement)) return;
   if (input.id === "palette-input") return filterPalette(input.value);
   if (input.id === "board-search") {
@@ -341,6 +369,56 @@ document.addEventListener("input", event => {
     });
   }
 });
+
+async function reviewResume(form, draft) {
+  const dialog = $("#resume-review");
+  const body = dialog.querySelector(".viewer-body");
+  body.replaceChildren();
+  const names = { f0:"Full name", f1:"Email", f2:"Phone", f3:"City", f4:"State", f5:"Country",
+    f7:"LinkedIn", f8:"GitHub", f9:"Portfolio", f10:"Summary", resume_keywords:"Skill keywords" };
+  const choices = [];
+  for (const [key, title] of Object.entries(names)) {
+    const field = form.elements.namedItem(key);
+    const suggestion = draft[key] || (key === "f10" ? draft.raw : "");
+    if (!field || !suggestion || field.value === suggestion) continue;
+    const label = document.createElement("label");
+    label.className = "field-group";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !field.value && Boolean(draft[key]);
+    const heading = document.createElement("span");
+    heading.append(box, " " + title + (field.value ? " (replace current value)" : ""));
+    if (key === "f10" && !draft.f10) heading.append(" · full text, no summary heading found");
+    const input = document.createElement(key === "f10" ? "textarea" : "input");
+    input.setAttribute("aria-label", title);
+    input.className = "field";
+    input.value = suggestion;
+    if (key === "f10") input.rows = 5;
+    const group = document.createElement("div");
+    group.className = "field-group";
+    if (key === "f10" || key === "resume_keywords") group.classList.add("wide");
+    label.append(heading);
+    group.append(label, input);
+    body.append(group);
+    choices.push({box, input, field});
+  }
+  if (!choices.length) return notify("No new résumé fields detected.");
+  function updateCount() {
+    const selected = choices.filter(({box}) => box.checked).length;
+    $("#selection-count").textContent = selected + " of " + choices.length + " selected";
+    dialog.querySelector('[value="apply"]').disabled = selected === 0;
+  }
+  body.onchange = updateCount;
+  updateCount();
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  await new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+  if (dialog.returnValue === "apply" && form.isConnected) {
+    for (const {box, input, field} of choices) if (box.checked) field.value = input.value;
+    notify("Review your profile before saving.");
+  }
+  body.replaceChildren();
+}
 
 document.addEventListener("change", async event => {
   if (!(event.target instanceof HTMLInputElement) || event.target.id !== "resume") return;
@@ -355,12 +433,10 @@ document.addEventListener("change", async event => {
       reader.onerror = () => reject(reader.error);
       reader.readAsDataURL(file);
     });
-    const text = await invoke("import_resume", { encoded });
-    if (!summary || !summary.isConnected) return;
-    if (summary.value && !await confirmChange("Replace the current summary with extracted text?")) return;
-    summary.value = text;
-    notify("Review the extracted text before saving.");
+    const draft = JSON.parse(await invoke("import_resume", { encoded }));
+    if (summary?.isConnected) await reviewResume(summary.form, draft);
   } catch (error) { notify(error); }
+  finally { event.target.value = ""; }
 });
 
 document.addEventListener("keydown", event => {
@@ -406,6 +482,19 @@ window.__TAURI__.event.listen("activity-changed", () => {
   show(current, params, true);
 }).catch(notify);
 
+window.__TAURI__.event.listen("worker-status", ({payload}) => {
+  const status = $("[data-worker-status]");
+  const [message, online] = payload;
+  if (status) status.textContent = message;
+  for (const item of app.querySelectorAll("[data-online]")) item.dataset.online = String(online);
+  const indicator = $(".telemetry");
+  if (indicator) indicator.title = message;
+  const activity = $("#activity");
+  if (activity && activity.textContent !== "Checking boards…") activity.textContent = online ? "Worker online" : "Local only";
+  if (["profile", "onboarding", "settings"].includes(current) || $("dialog[open]") || app.querySelector("form:focus-within")) return;
+  show(current, params, true);
+}).catch(notify);
+
 window.__TAURI__.event.listen("discovery-started", () => {
   const activity = $("#activity");
   if (activity) activity.textContent = "Checking boards…";
@@ -413,7 +502,7 @@ window.__TAURI__.event.listen("discovery-started", () => {
 
 window.__TAURI__.event.listen("discovery-finished", ({ payload }) => {
   const activity = $("#activity");
-  if (activity) activity.textContent = "Local workspace";
+  if (activity) activity.textContent = activity.parentElement.dataset.online === "true" ? "Worker online" : "Local only";
   notify(payload);
   const palette = $("#actions");
   if (["dashboard", "jobs", "runs"].includes(current) && !(palette && palette.open) && !app.contains(document.activeElement)) {

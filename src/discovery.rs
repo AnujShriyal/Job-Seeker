@@ -228,7 +228,13 @@ fn collect_pref_keywords(tokens: &mut BTreeSet<String>, value: &Value) {
             for (key, item) in map {
                 if matches!(
                     key.as_str(),
-                    "target_roles" | "target_titles" | "roles" | "titles" | "keywords" | "skills"
+                    "target_roles"
+                        | "target_titles"
+                        | "roles"
+                        | "titles"
+                        | "keywords"
+                        | "skills"
+                        | "resume_keywords"
                 ) {
                     collect_pref_keywords(tokens, item);
                 }
@@ -334,6 +340,82 @@ fn score_job(
     Some((score.clamp(0.0, 100.0), reasons))
 }
 
+fn exclusions(profile: &Profile) -> Result<Regex> {
+    Ok(regex::RegexBuilder::new(profile.prefs["exclude_titles"].as_str().unwrap_or(r"\b(director|vp|vice president|sales|account executive|recruiter|sales development|head of)\b")).case_insensitive(true).build()?)
+}
+
+fn evaluate(
+    profile: &Profile,
+    keywords: &[String],
+    exclude: &Regex,
+    title: &str,
+    clean: &str,
+    workplace: &str,
+) -> (&'static str, Option<f64>, Vec<String>, Option<&'static str>) {
+    let reason = if exclude.is_match(title) {
+        Some("title_blacklisted")
+    } else if profile.sponsor && VISA.is_match(&clean) {
+        Some("visa_sponsorship_unavailable")
+    } else if profile.remote && workplace == "onsite" {
+        Some("onsite_conflict_with_remote_only")
+    } else {
+        None
+    };
+    let (score, reasons) = if reason.is_some() {
+        (None, Vec::new())
+    } else {
+        match score_job(keywords, title, clean, workplace, profile) {
+            Some((score, reasons)) => (Some(score), reasons),
+            None => (None, Vec::new()),
+        }
+    };
+    let status = if reason.is_some() {
+        "filtered_out"
+    } else if score.is_some() {
+        "scored"
+    } else {
+        "discovered"
+    };
+
+    (status, score, reasons, reason)
+}
+
+// Called inside the profile transaction. Keep explicit decisions and worker-owned matches.
+pub fn rescore(db: &Connection) -> Result<usize> {
+    let profile = Profile::load(db)?;
+    let keywords = candidate_keywords(db, &profile);
+    let exclude = exclusions(&profile)?;
+    let mut read = db.prepare(
+        "SELECT id,title,description_clean,workplace_type,status FROM jobs NOT INDEXED
+ WHERE status IN ('discovered','filtered_out','scored','ready_to_apply','skipped','archived')
+ AND json_valid(metadata) AND json_type(metadata,'$.filter_reason') IS NOT NULL
+ AND json_type(metadata,'$.parsed') IS NULL AND json_type(metadata,'$.semantic_fingerprint') IS NULL
+ ORDER BY rowid",
+    )?;
+    let mut write=db.prepare("UPDATE jobs SET status=?, match_score=?, match_reasons=?, metadata=json_set(metadata,'$.filter_reason',?) WHERE id=?")?;
+    let mut rows = read.query([])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let get = |i: usize| row.get::<_, String>(i);
+        let old = get(4)?;
+        let (status, score, reasons, reason) =
+            evaluate(&profile, &keywords, &exclude, &get(1)?, &get(2)?, &get(3)?);
+        let status = if matches!(old.as_str(), "ready_to_apply" | "skipped" | "archived") {
+            old.as_str()
+        } else {
+            status
+        };
+        count += write.execute(params![
+            status,
+            score,
+            serde_json::to_string(&reasons)?,
+            reason,
+            get(0)?
+        ])?;
+    }
+    Ok(count)
+}
+
 fn ingest(
     db: &mut Connection,
     company: &str,
@@ -344,9 +426,11 @@ fn ingest(
     let rows = if p == "lever" { data } else { &data["jobs"] }
         .as_array()
         .context("Unexpected board format")?;
-    let exclude=regex::RegexBuilder::new(profile.prefs["exclude_titles"].as_str().unwrap_or(r"\b(director|vp|vice president|sales|account executive|recruiter|sales development|head of)\b")).case_insensitive(true).build()?;
-    let keywords = candidate_keywords(db, profile);
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved = Profile::load(&tx)?;
+    let profile = if saved.id.is_empty() { profile } else { &saved };
+    let exclude = exclusions(profile)?;
+    let keywords = candidate_keywords(&tx, profile);
     let mut count = 0;
     for j in rows {
         if j["isListed"] == false {
@@ -402,30 +486,8 @@ fn ingest(
         } else {
             raw.to_string()
         };
-        let reason = if exclude.is_match(title) {
-            Some("title_blacklisted")
-        } else if profile.sponsor && VISA.is_match(&clean) {
-            Some("visa_sponsorship_unavailable")
-        } else if profile.remote && workplace == "onsite" {
-            Some("onsite_conflict_with_remote_only")
-        } else {
-            None
-        };
-        let (score, reasons) = if reason.is_some() {
-            (None, Vec::new())
-        } else {
-            match score_job(&keywords, title, &clean, workplace, profile) {
-                Some((score, reasons)) => (Some(score), reasons),
-                None => (None, Vec::new()),
-            }
-        };
-        let status = if reason.is_some() {
-            "filtered_out"
-        } else if score.is_some() {
-            "scored"
-        } else {
-            "discovered"
-        };
+        let (status, score, reasons, reason) =
+            evaluate(profile, &keywords, &exclude, title, &clean, workplace);
         let fp = format!("{:x}", Sha256::digest(key.to_lowercase().as_bytes()));
         let source_id = j
             .get("id")
@@ -509,6 +571,9 @@ pub fn sweep(path: &Path, limit: i64) -> Result<String> {
     let (mut total, mut visited, mut errors) = (0, 0, 0);
     let mut latest = String::new();
     for board in list {
+        if crate::partner::worker_crawls() {
+            break;
+        }
         if board["enabled"] == false {
             continue;
         }
@@ -545,6 +610,45 @@ mod tests {
     use super::*;
     fn db() -> Connection {
         store::open(Path::new(":memory:")).unwrap()
+    }
+    #[test]
+    fn refreshing_keywords_preserves_manual_actions_and_worker_scores() -> Result<()> {
+        let mut db = db();
+        let data = json!({"jobs":[
+            {"title":"Rust Engineer","location":{"name":"London"},"absolute_url":"https://example.org/1"},
+            {"title":"SQL Engineer","absolute_url":"https://example.org/2"},
+            {"title":"Python Engineer","absolute_url":"https://example.org/3"}
+        ]});
+        ingest(&mut db, "Acme", "greenhouse", &data, &Profile::default())?;
+        db.execute(
+            "UPDATE jobs SET status='ready_to_apply' WHERE title='SQL Engineer'",
+            [],
+        )?;
+        db.execute("UPDATE jobs SET status='scored', match_score=97, metadata=json_set(metadata,'$.parsed',1) WHERE title='Python Engineer'",[])?;
+        let mut p = Profile::default();
+        p.fields = [
+            "A", "a@b.co", "123", "London", "London", "UK", "Permit", "", "", "", "Rust SQL",
+        ]
+        .map(String::from);
+        p.save(&db)?;
+        assert_eq!(rescore(&db)?, 2);
+        let read = |title: &str| {
+            db.query_row(
+                "SELECT status,match_score FROM jobs WHERE title=?",
+                [title],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?)),
+            )
+        };
+        assert_eq!(read("Rust Engineer")?, ("scored".into(), Some(25.0)));
+        assert_eq!(read("SQL Engineer")?, ("ready_to_apply".into(), Some(25.0)));
+        assert_eq!(read("Python Engineer")?, ("scored".into(), Some(97.0)));
+        p.remote = true;
+        p.fields[10].clear();
+        p.save(&db)?;
+        rescore(&db)?;
+        assert_eq!(read("Rust Engineer")?, ("filtered_out".into(), None));
+        assert_eq!(read("SQL Engineer")?, ("ready_to_apply".into(), None));
+        Ok(())
     }
     #[test]
     fn cap_counts_empty_and_failed_requests() -> Result<()> {

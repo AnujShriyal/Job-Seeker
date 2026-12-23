@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+import os
 from typing import List
 
-logger = logging.getLogger(__name__)
+from sqlalchemy import func
 
 from app.db import SessionLocal
+
+logger = logging.getLogger(__name__)
 
 _TASKS: List[asyncio.Task] = []
 
@@ -31,14 +33,11 @@ def _load_crawl_settings(db) -> tuple[int, int]:
 
 def _companies_crawled_today(db) -> int:
     """Distinct companies with jobs discovered since local midnight."""
-    from datetime import timedelta
     from app.models.job import Job
     try:
-        now_local = datetime.now().astimezone()
-        midnight_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         rows = (
             db.query(Job.company)
-            .filter(Job.date_discovered >= midnight_local)
+            .filter(func.date(Job.date_discovered, "localtime") == func.date("now", "localtime"))
             .distinct()
             .all()
         )
@@ -132,11 +131,12 @@ def start_schedulers(db_session_factory=None) -> None:
     """Create and register all background tasks (idempotent)."""
     if _TASKS:
         return
-    from app.db import SessionLocal
     factory = db_session_factory or SessionLocal
-    _TASKS.append(asyncio.create_task(crawl_loop(factory)))
-    _TASKS.append(asyncio.create_task(match_loop()))
-    _TASKS.append(asyncio.create_task(apply_loop()))
+    # Desktop owns discovery. Standalone workers must explicitly request it.
+    if os.getenv("AUTOJOB_WORKER_DISCOVERY", "").lower() in {"1", "true", "yes"}:
+        _TASKS.append(asyncio.create_task(crawl_loop(factory), name="crawl"))
+    _TASKS.append(asyncio.create_task(match_loop(), name="match"))
+    _TASKS.append(asyncio.create_task(apply_loop(), name="apply"))
     logger.info("scheduler: %d background tasks started", len(_TASKS))
 
 
@@ -148,12 +148,5 @@ def stop_schedulers() -> None:
 
 def scheduler_state() -> dict[str, str]:
     """Return idle/running state for the crawl, match, and apply loops."""
-    running = sum(1 for t in _TASKS if not t.done())
-    if running == 0:
-        return {"crawl": "idle", "match": "idle", "apply": "idle"}
-    # Tasks are started in order: crawl_loop, match_loop, apply_loop.
-    return {
-        "crawl": "running" if any(not t.done() for t in _TASKS[:1]) else "idle",
-        "match": "running" if any(not t.done() for t in _TASKS[1:2]) else "idle",
-        "apply": "running" if any(not t.done() for t in _TASKS[2:3]) else "idle",
-    }
+    active = {task.get_name() for task in _TASKS if not task.done()}
+    return {name: "running" if name in active else "idle" for name in ("crawl", "match", "apply")}

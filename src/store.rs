@@ -139,7 +139,7 @@ pub struct Job {
 }
 pub fn jobs(db: &Connection, f: &Filter) -> Result<Vec<Job>> {
     let mut s = db.prepare(
-        "SELECT id,title,company,location,status,match_score,source,date_discovered,
+        "SELECT id,title,company,location,status,match_score,source,datetime(date_discovered,'localtime'),
                 workplace_type,salary_info,date_discovered >= datetime('now','-1 day')
  FROM jobs
  WHERE (?1='' OR instr(lower(company||' '||title||' '||location),lower(?1))>0)
@@ -198,7 +198,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             caps["ats"].as_i64().unwrap_or(40).max(0)
         };
         let global_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
             [],
             |r| r.get(0),
         )?;
@@ -207,7 +207,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
             "Daily application cap of {global_cap} reached"
         );
         let lane_used: i64 = tx.query_row(
-            "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
+            "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND (lower(platform) LIKE '%linkedin%')=?1",
             [is_linkedin],
             |r| r.get(0),
         )?;
@@ -223,7 +223,7 @@ pub fn action(db: &mut Connection, id: &str, old: &str, new: &str) -> Result<()>
     Ok(())
 }
 pub fn export(db: &Connection, path: &Path) -> Result<()> {
-    let mut s=db.prepare("SELECT a.id,j.company,j.title,a.platform,a.status,a.started_at,coalesce(a.completed_at,''),coalesce(a.duration_seconds,0)||'',coalesce(a.confirmation_receipt,''),coalesce(a.failure_reason,'') FROM applications a JOIN jobs j ON j.id=a.job_id ORDER BY a.started_at DESC")?;
+    let mut s=db.prepare("SELECT a.id,j.company,j.title,a.platform,a.status,datetime(a.started_at,'localtime'),coalesce(datetime(a.completed_at,'localtime'),''),coalesce(a.duration_seconds,0)||'',coalesce(a.confirmation_receipt,''),coalesce(a.failure_reason,'') FROM applications a JOIN jobs j ON j.id=a.job_id ORDER BY a.started_at DESC")?;
     let mut out = csv::Writer::from_writer(std::fs::File::create_new(path)?);
     out.write_record([
         "ID",
@@ -231,8 +231,8 @@ pub fn export(db: &Connection, path: &Path) -> Result<()> {
         "Job",
         "Platform",
         "Status",
-        "Started",
-        "Completed",
+        "Started (local)",
+        "Completed (local)",
         "Seconds",
         "Receipt",
         "Failure",

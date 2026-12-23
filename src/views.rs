@@ -1,6 +1,6 @@
 use crate::store::{self, Profile};
 use crate::{discovery, partner, records, settings, ui, val, Form};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use maud::{html, Markup};
 use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
@@ -29,12 +29,12 @@ fn action_button(action: &str, label: &str, id: &str, class: &str) -> Markup {
 fn worker_button(op: &str, label: &str, id: &str, class: &str) -> Markup {
     let confirm = match op {
         "approve" => Some("Submit this application through the connected worker?"),
-        "start" => Some("Start assisted form filling in the connected browser?"),
+        "start" => Some("Fill this form and pause for your review before submission?"),
         "abort" => Some("Abort this application?"),
         _ => None,
     };
     html! {
-        button type="button" class=(class) data-action="partner" data-op=(op) data-id=(id) data-confirm=[confirm]{(label)}
+        button type="button" class=(class) data-action="partner" data-op=(op) data-mode=[(op=="start").then_some("assisted")] data-id=(id) data-confirm=[confirm]{(label)}
     }
 }
 
@@ -84,7 +84,7 @@ pub fn screen(db: &Connection, path: &Path, name: &str, f: &Form) -> Result<Mark
         "SELECT count(*) FROM applications WHERE status='PAUSED_FOR_REVIEW'",
     )?;
     let body = match name {
-        "dashboard" => dashboard(db)?,
+        "dashboard" => dashboard(db, f, &profile)?,
         "jobs" => jobs(db, f, false)?,
         "review" => review(db, f)?,
         "applications" => applications(db, f)?,
@@ -96,8 +96,7 @@ pub fn screen(db: &Connection, path: &Path, name: &str, f: &Form) -> Result<Mark
     };
     Ok(html! {
         div.app-shell data-screen=(name) {
-            div.aurora aria-hidden="true" {}
-            div.grain aria-hidden="true" {}
+
             (sidebar(name, pending))
             main.main id="main" tabindex="-1" {
                 (body)
@@ -124,19 +123,12 @@ fn sidebar(active: &str, pending: i64) -> Markup {
     let worker = if partner::enabled() {
         "worker online"
     } else {
-        "local workspace"
+        "Local only"
     };
     html! {
         aside.sidebar aria-label="Sidebar" {
             div.sidebar-head {
                 (ui::brand())
-            }
-            div.sidebar-search-wrap {
-                button.sidebar-search type="button" data-palette-open title="Search (Ctrl+K)" {
-                    (ui::icon("search", "icon"))
-                    span.sidebar-search-label{"Search…"}
-                    kbd{"Ctrl K"}
-                }
             }
             nav.sidebar-nav aria-label="Main" {
                 @for (view, label, icon_name) in items {
@@ -149,16 +141,26 @@ fn sidebar(active: &str, pending: i64) -> Markup {
                     }
                 }
             }
+            div.sidebar-search-wrap {
+                button.sidebar-search type="button" data-palette-open title="Search (Ctrl+K)" {
+                    (ui::icon("search", "icon"))
+                    span.sidebar-search-label{"Search"}
+                    kbd{"Ctrl K"}
+                }
+            }
             div.sidebar-footer {
-                div.telemetry title="Local workspace activity" {
+                button.sidebar-discovery type="button" data-action="discover" {
+                    (ui::icon("briefcase","icon"))
+                    strong{"Discover jobs"}
+                    span{"Check company boards for new openings."}
+                    b{"Find jobs " (ui::icon("arrow-up-right","icon icon-sm"))}
+                }
+                div.sidebar-theme {span{"Appearance"} (theme_toggle())}
+                button.telemetry type="button" data-view="settings" data-online=(partner::enabled()) title=(partner::status()) {
                     span.telemetry-dot {}
                     span.telemetry-label id="activity"{(worker)}
                 }
-                @if pending > 0 {
-                    button.review-pill type="button" data-view="review" {
-                        (pending) " to review"
-                    }
-                }
+
                 button class=(format!("nav-item{}", if nav_active == "settings" {" active"} else {""})) type="button" data-view="settings" title="Settings" aria-current=[(nav_active == "settings").then_some("page")] {
                     (ui::icon("settings", "icon"))
                     span.nav-label{"Settings"}
@@ -185,7 +187,7 @@ fn palette() -> Markup {
         ),
         ("runs", "Run Monitor", "stages & receipts", "radar"),
         ("applications", "Applications", "history & audit", "history"),
-        ("profile", "Master Profile", "verified facts", "user-round"),
+        ("profile", "Profile", "verified facts", "user-round"),
         ("settings", "Settings", "caps · modes · opt-ins", "settings"),
     ];
     html! {
@@ -211,7 +213,7 @@ fn palette() -> Markup {
                         div.palette-group-title{"Actions"}
                         button.palette-item type="button" data-action="discover" {
                             (ui::icon("refresh-cw", "icon"))
-                            span.palette-item-label{"Trigger discovery sweep"}
+                            span.palette-item-label{"Discover jobs"}
                             span.palette-item-hint{"check company boards"}
                         }
                         @if partner::enabled() {
@@ -239,71 +241,61 @@ fn palette() -> Markup {
 }
 
 // ---------------------------------------------------------------------------
-// Dashboard — "Command center"
+// Dashboard
 // ---------------------------------------------------------------------------
 
-fn sparkline(data: &[f64], width: f64, height: f64) -> Markup {
-    let min = data.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max = data.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let span = (max - min).max(1.0);
-    let step = width / (data.len().max(2) - 1) as f64;
-    let mut line = String::new();
-    let mut pts = Vec::new();
-    for (i, d) in data.iter().enumerate() {
-        let x = i as f64 * step;
-        let y = height - 4.0 - ((d - min) / span) * (height - 10.0);
-        pts.push((x, y));
-        line.push_str(&format!(
-            "{} {:.1},{:.1} ",
-            if i == 0 { "M" } else { "L" },
-            x,
-            y
-        ));
-    }
-    let area = format!("{line} L{width},{height} L0,{height} Z");
-    html! {
-        svg.sparkline width="200" height="46" viewBox="0 0 200 46" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" {
-            path.spark-area d=(area) {}
-            path.spark-line d=(line) {}
-        }
-    }
+// One local calendar day per row, including days with no discoveries.
+struct DiscoveryDay {
+    offset: i64,
+    label: String,
+    month: String,
+    weekday: String,
+    number: String,
+    count: i64,
 }
 
-fn status_tile(icon_name: &str, label: &str, value: &str, state: &str) -> Markup {
-    html! {
-        div.status-tile {
-            span class=(format!("tile-icon tile-{state}")) { (ui::icon(icon_name, "icon")) }
-            div.tile-copy {
-                div.tile-label{(label)}
-                div class=(format!("tile-value tile-text-{state}")){(value)}
-            }
-            span class=(format!("tile-dot dot-{state}")) {}
-        }
-    }
-}
-
-fn loop_row(label: &str, state: &str, running: bool) -> Markup {
-    html! {
-        div.loop-row {
-            span.loop-label {
-                span class=(format!("status-ping{}", if running {" is-running"} else {""})) {
-                    span.status-ping-ring {}
-                    span.status-ping-dot {}
-                }
-                (label)
-            }
-            span class=(format!("loop-state{}", if running {" running"} else {""})){(state)}
-        }
-    }
-}
-
-fn meter(label: &str, value: i64, max: i64, tone: &str) -> Markup {
-    html! {
-        div.meter {
-            div.meter-head { span.meter-label{(label)} span.meter-value{(value)} }
-            progress class=(format!("meter-bar {tone}")) max=(max.max(1)) value=(value) {}
-        }
-    }
+fn discovery_days(db: &Connection, end: i64, days: i64) -> Result<Vec<DiscoveryDay>> {
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE days(n,d) AS (
+        SELECT ?1,date('now','localtime',printf('%+d days',?1))
+        UNION ALL SELECT n-1,date(d,'-1 day') FROM days WHERE n>?1-?2+1
+    ), totals AS (
+        SELECT date(date_discovered,'localtime') AS day,count(*) AS total FROM jobs
+        WHERE date_discovered >= datetime((SELECT min(d) FROM days),'utc')
+          AND date_discovered < datetime((SELECT max(d) FROM days),'+1 day','utc')
+        GROUP BY day
+    )
+    SELECT n,d,strftime('%w',d),coalesce(total,0) FROM days LEFT JOIN totals ON d=day ORDER BY d",
+    )?;
+    let rows = stmt.query_map([end, days], |row| {
+        let date: String = row.get(1)?;
+        let month = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ][date[5..7].parse::<usize>().unwrap() - 1];
+        let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            [row.get::<_, String>(2)?.parse::<usize>().unwrap()];
+        let number = date[8..].trim_start_matches('0');
+        Ok(DiscoveryDay {
+            offset: row.get(0)?,
+            label: format!("{} {number}", &month[..3]),
+            month: format!("{month} {}", &date[..4]),
+            weekday: weekday.into(),
+            number: number.into(),
+            count: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn cap_ring(used: i64, limit: i64, label: &str, tone: &str) -> Markup {
@@ -324,23 +316,23 @@ fn cap_ring(used: i64, limit: i64, label: &str, tone: &str) -> Markup {
         tone
     };
     html! {
-        div.cap-wrap {
+        div.cap-wrap aria-label=(label) {
             div.cap-ring {
                 svg width="88" height="88" viewBox="0 0 88 88" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" {
                     circle cx="44" cy="44" r=(format!("{r:.1}")) class="ring-track" stroke-width="6" fill="none" {}
                     circle cx="44" cy="44" r=(format!("{r:.1}")) class=(format!("ring-value {tone_class}")) stroke-width="6" stroke-linecap="round" fill="none" stroke-dasharray=(format!("{c:.1}")) stroke-dashoffset=(format!("{offset:.1}")) transform="rotate(-90 44 44)" {}
                 }
                 div.cap-center {
-                    span.cap-pct{(format!("{:.0}%", pct * 100.0))}
+                    span.cap-used{(used)}
                     span.cap-of{(format!("of {limit}"))}
                 }
             }
-            span.cap-label{(label)}
+
         }
     }
 }
 
-fn dashboard(db: &Connection) -> Result<Markup> {
+fn dashboard(db: &Connection, f: &Form, profile: &Profile) -> Result<Markup> {
     let jobs_total = count(db, "SELECT count(*) FROM jobs")?;
     let ready = count(
         db,
@@ -365,17 +357,17 @@ fn dashboard(db: &Connection) -> Result<Markup> {
     let enabled_boards = boards.iter().filter(|b| b["enabled"] != false).count();
     let interval = settings_int(&s, "crawl_interval_minutes", 5);
     let day_cap = settings_int(&s, "crawl_max_companies_per_day", 50);
-    let scheduled = s["native_schedule"] == true;
+    let scheduled = s["native_schedule"] == true && !partner::worker_crawls();
     let cap_global = s["daily_caps"]["global"].as_i64().unwrap_or(0);
     let cap_ats = s["daily_caps"]["ats"].as_i64().unwrap_or(0);
     let cap_li = s["daily_caps"]["linkedin"].as_i64().unwrap_or(0);
     let used_li = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
+        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED') AND lower(platform) LIKE '%linkedin%'",
     )?;
     let used_total = count(
         db,
-        "SELECT count(*) FROM applications WHERE date(started_at)=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
+        "SELECT count(*) FROM applications WHERE date(started_at,'localtime')=date('now','localtime') AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED')",
     )?;
     let used_ats = (used_total - used_li).max(0);
     let recent = store::jobs(
@@ -396,25 +388,30 @@ fn dashboard(db: &Connection) -> Result<Markup> {
         )
         .optional()?;
 
-    let mut spark = Vec::with_capacity(12);
-    {
-        let mut stmt = db.prepare(
-            "SELECT count(*) FROM jobs WHERE date(date_discovered)=date('now','localtime', ?1)",
-        )?;
-        for offset in (0..12).rev() {
-            let modifier = format!("-{offset} days");
-            let n: i64 = stmt.query_row([modifier], |r| r.get(0))?;
-            spark.push(n as f64);
-        }
-    }
     let worker = partner::enabled();
-
-    let header_actions = html! {
-        button.btn.btn-primary.btn-lg type="button" data-view="jobs" {
-            "Open inbox" (ui::icon("arrow-up-right", "icon icon-sm"))
-        }
+    let period = match val(f, "period") {
+        "14" => 14,
+        "28" => 28,
+        _ => 7,
     };
-
+    let offset = val(f, "offset").parse::<i64>().unwrap_or(0).clamp(-3650, 0);
+    let days = discovery_days(db, offset, period)?;
+    let last = days.last().context("Missing calendar dates")?;
+    let groups = days
+        .chunks_exact((period / 7) as usize)
+        .map(|chunk| {
+            let value = chunk.iter().map(|d| d.count).sum::<i64>();
+            let label = if period == 7 {
+                chunk[0].weekday.clone()
+            } else {
+                chunk[0].label.clone()
+            };
+            (label, value)
+        })
+        .collect::<Vec<_>>();
+    let peak = groups.iter().map(|g| g.1).max().unwrap_or(0).max(1);
+    let total = days.iter().map(|day| day.count).sum::<i64>();
+    let calendar = discovery_days(db, offset + 3, 7)?;
     let stages = [
         "NAVIGATING",
         "FILLING",
@@ -438,91 +435,117 @@ fn dashboard(db: &Connection) -> Result<Markup> {
 
     Ok(html! {
         div.page.dashboard {
-            (ui::page_header(
-                "Overview",
-                "Command center",
-                Some("Every subsystem in one glance — discovery, caps and the latest run. Nothing here submits without you."),
-                header_actions,
-            ))
+            header.dashboard-header {
+                h1.page-title{"Dashboard"}
+                button.top-search type="button" data-palette-open {
+                    (ui::icon("search","icon icon-sm")) "Search jobs and actions" kbd{"Ctrl K"}
+                }
+                button.notifications type="button" data-view="review" aria-label=(format!("{paused} pending reviews")) title="Pending reviews" {
+                    (ui::icon("bell","icon"))
+                    @if paused>0 { span {} }
+                }
+                button.profile-link type="button" data-view="profile" title="Profile" aria-label="Profile" {
+                    @if profile.fields[0].is_empty() {(ui::icon("user-round","icon"))} @else {(ui::avatar(&profile.fields[0],"md"))}
+                }
+            }
             div.dashboard-stack {
-                // Row A — local index + status grid
-                div.dash-row.dash-row-a {
-                    article.panel.panel-glass.spot.ring-conic.hero-index {
-                        div.hero-glow aria-hidden="true" {}
-                        (ui::section_title("Local index", Some(html! {
-                            span.live-hint {
-                                span class=(format!("live-dot{}", if worker {" live"} else {""})) {}
-                                (if worker {"worker connected"} else {"local desktop"})
-                            }
+                div.period-controls {
+                    span{"Discovery period"}
+                    @for (value,label) in [(7,"Week"),(14,"2 weeks"),(28,"4 weeks")] {
+                        button type="button" data-period=(value) aria-pressed=(period==value) {(label)}
+                    }
+                    span.range {(ui::icon("calendar","icon icon-sm")) (days[0].label) " – " (last.label) ", " (&last.month[last.month.len()-4..])}
+                }
+                nav.metrics aria-label="Job search overview" {
+                    @for (view,label,hint,value) in [
+                        ("jobs","Jobs found",format!("{total} in selected period"),jobs_total),
+                        ("review","Shortlisted","Ready to apply".to_owned(),ready),
+                        ("review","Needs review","Awaiting approval".to_owned(),paused),
+                        ("applications","Submitted","All applications sent".to_owned(),submitted)
+                    ] {
+                        button.panel.metric type="button" data-view=(view) data-section=[(label=="Shortlisted").then_some("shortlist")] {
+                            span.metric-label { (label) }
+                            span.metric-number.tnum{(value)}
+                            small{(hint)}
+                            (ui::icon("arrow-up-right","icon icon-sm metric-link"))
+                        }
+                    }
+                }
+                div.dashboard-grid {
+                    article.panel.discovery-card {
+                        (ui::section_title("Jobs discovered",Some(html!{
+                            button.round-link type="button" data-view="jobs" title="Open inbox" aria-label="Open inbox"{(ui::icon("arrow-up-right","icon icon-sm"))}
                         })))
-                        div.index-number-row {
-                            span.index-number.hero-num{(jobs_total)}
-                            span.index-caption{"jobs discovered & de-duplicated"}
-                        }
-                        div.index-meta {
-                            span { strong.tnum{(enabled_boards)} " companies" }
-                            span { "sweep " strong.tnum{(interval) " min"} }
-                            span { "cap " strong.tnum{(day_cap) "/day"} }
-                        }
-                        div.index-foot {
-                            div.index-trend {
-                                div.mini-label{"discovery trend"}
-                                (sparkline(&spark, 200.0, 46.0))
+                        div.discovery-chart aria-label="Jobs discovered by period" {
+                            @for (i,(label,value)) in groups.iter().enumerate() {
+                                @let height=(*value as f64 / peak as f64 * 100.0).round() as i64;
+                                div.chart-column role="img" aria-label=(format!("{label}, {value} jobs")) title=(format!("{} – {} · {value} jobs",days[i*days.len()/7].label,days[(i+1)*days.len()/7-1].label)) {
+                                    svg viewBox="0 0 42 122" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" {
+                                        rect x="2" y=(122-height.max(2)) width="38" height=(height.max(2)) rx="7" {}
+                                        text x="21" y=(114-height) text-anchor="middle"{(value)}
+                                    }
+                                    span{(label)}
+                                }
                             }
-                            div.index-core {
-                                div.mini-label{"core"}
-                                div.core-version.tnum{"v" (env!("CARGO_PKG_VERSION"))}
-                                div.mini-faint{"Rust · Tauri 2"}
+                        }
+                        div.discovery-meta {
+                            span{(enabled_boards) " companies · " (day_cap) " per day"}
+                            button.link-btn type="button" data-view="settings" data-section="discovery" {
+                                (if partner::worker_crawls() {"External".into()} else if scheduled {format!("Every {interval} min")} else {"Manual".into()})
+                                (ui::icon("settings","icon icon-xs"))
                             }
                         }
                     }
-                    article.panel.status-panel {
-                        div.status-grid {
-                            (status_tile("activity", "Core", "healthy", "ok"))
-                            (status_tile("database", "Database", "SQLite · WAL", "ok"))
-                            (status_tile("bot", "Worker", if worker {"online"} else {"offline"}, if worker {"ok"} else {"off"}))
-                            (status_tile("key-round", "Schedule", if scheduled {"automatic"} else {"manual"}, if scheduled {"ok"} else {"warn"}))
+                    article.panel.calendar-card {
+                        div.calendar-head {
+                            button type="button" data-offset=(offset-7) disabled[offset<=-3650] aria-label="Previous week"{(ui::icon("chevron-right","icon icon-sm"))}
+                            button type="button" data-offset="0" title="Return to today"{(last.month)}
+                            button type="button" data-offset=((offset+7).min(0)) disabled[offset==0] aria-label="Next week"{(ui::icon("chevron-right","icon icon-sm"))}
+                        }
+                        div.calendar-strip {
+                            @for day in calendar {
+                                button type="button" disabled[day.offset>0] data-offset=(day.offset) aria-pressed=(day.offset==offset) title=(format!("End discovery period on {}",day.label)) {
+                                    span{(day.weekday)} strong{(day.number)}
+                                }
+                            }
+                        }
+                        button.daily-summary type="button" data-view="settings" data-section="permissions" {
+                            span {strong{"Applications today"} small{"Direct " (used_ats) "/" (cap_ats) " · LinkedIn " (used_li) "/" (cap_li)}}
+                            (cap_ring(used_total,cap_global,"Overall","ring-accent"))
+                        }
+                    }
+                }
+                article.panel.recent-panel {
+                    (ui::section_title("Recently discovered", Some(html! {
+                        button.round-link type="button" data-action="discover" title="Discover jobs" aria-label="Discover jobs"{(ui::icon("refresh-cw","icon icon-sm"))}
+                        button.round-link type="button" data-view="jobs" title="Open inbox" aria-label="Open inbox"{(ui::icon("arrow-up-right","icon icon-sm"))}
+                    })))
+                    @if recent.is_empty() {
+                        div.recent-empty {
+                            p{"Choose the companies you want to follow, then select Discover jobs."}
+                            button.btn.btn-outline.btn-sm type="button" data-view="settings"{"Choose boards"}
+                        }
+                    } @else {
+                        div.recent-columns {span{"Role"} span{"Company"} span{"Source"} span{"Found"} span{"Match"}}
+                        div.recent-list {
+                            @for j in recent.iter().take(6) {
+                                button.recent-row type="button" data-view="jobs" data-id=(j.id) {
+                                    span.recent-name {(ui::avatar(&j.company,"sm")) span.truncate{(j.title)}}
+                                span.truncate{(j.company)}
+                                span.capitalize{(j.source)}
+                                span{(ui::short_date(&j.date))}
+                                (ui::score_chip(j.score, &j.status))
+                                    }
+                            }
                         }
                     }
                 }
 
-                // Row B — caps + scheduler/funnel
-                div.dash-row.dash-row-b {
-                    article.panel.panel-glass.caps-panel {
-                        (ui::section_title("Daily caps", Some(html! { span.mini-faint{"reset midnight"} })))
-                        div.caps-grid {
-                            div.cap-wrap {
-                                (cap_ring(used_li, cap_li, "LinkedIn", "ring-accent"))
-                            }
-                            (cap_ring(used_ats, cap_ats, "Direct ATS", "ring-accent"))
-                            (cap_ring(used_total, cap_global, "Global", "ring-pos"))
-                        }
-                        div.panel-footnote{"Hard limits, enforced locally — discovery and the worker stop when a lane is full."}
-                    }
-                    article.panel.panel-glass.funnel-panel {
-                        (ui::section_title("Scheduler & funnel", Some(html! {
-                            span.inline-hint {(ui::icon("repeat", "icon icon-xs")) " DB enforced"}
-                        })))
-                        div.loop-grid {
-                            (loop_row("Crawl", if scheduled {"scheduled"} else {"manual"}, scheduled))
-                            (loop_row("Match", if worker {"worker"} else {"offline"}, worker))
-                            (loop_row("Apply", if worker {"assisted"} else {"manual"}, worker))
-                        }
-                        div.funnel-meters {
-                            (meter("Discovered", jobs_total, jobs_total, "fill-accent"))
-                            (meter("Shortlisted", ready, jobs_total, "fill-accent"))
-                            (meter("Tailored", tailored, jobs_total, "fill-clay"))
-                            (meter("Applied", submitted, jobs_total, "fill-pos"))
-                        }
-                        div.panel-footnote{"Counts come from the local workspace. " (format!("{avg:.0}")) "s average application duration."}
-                    }
-                }
-
-                // Row C — live/latest run
                 article.panel.panel-glass.live-panel {
-                    (ui::section_title("Run monitor", Some(html! {
+                    (ui::section_title("Latest application", Some(html! {
                         span.inline-hints {
-                            (ui::chip(if partner::enabled() {"worker online"} else {"local tracking"}, if partner::enabled() {"pos"} else {"neutral"}))
+                            span.mini-faint{(tailored) " tailored résumés · " (format!("{avg:.0}")) "s average run"}
+                            (ui::chip(if worker {"worker online"} else {"local tracking"}, if worker {"pos"} else {"neutral"}))
                             @if paused > 0 { (ui::chip(&format!("{paused} waiting"), "accent")) }
                         }
                     })))
@@ -559,38 +582,13 @@ fn dashboard(db: &Connection) -> Result<Markup> {
                     } @else {
                         div.live-empty {
                             span.icon-badge {(ui::icon("radar", "icon"))}
-                            p{"No active run — discovery is ready and the automation browser is idle. Shortlist a role to begin."}
+                            p{"Start a run or record an application to see it here."}
                             button.btn.btn-outline.btn-sm type="button" data-view="jobs"{"Find a role" (ui::icon("arrow-up-right", "icon icon-xs"))}
                         }
                     }
                 }
 
-                // Recently discovered (kept from the working desktop)
-                article.panel.recent-panel {
-                    (ui::section_title("Recently discovered", Some(html! {
-                        button.link-btn type="button" data-view="jobs"{"View inbox" (ui::icon("arrow-right", "icon icon-xs"))}
-                    })))
-                    @if recent.is_empty() {
-                        div.recent-empty {
-                            p{"Your inbox is ready. Choose company boards in Settings, then run Discover jobs."}
-                            button.btn.btn-outline.btn-sm type="button" data-view="settings"{"Choose boards"}
-                        }
-                    } @else {
-                        div.recent-list {
-                            @for j in recent.iter().take(6) {
-                                button.recent-row type="button" data-view="jobs" data-id=(j.id) {
-                                    (ui::avatar(&j.company, "sm"))
-                                    div.recent-copy {
-                                        strong{(j.title)}
-                                        small{(j.company) " · " (j.location)}
-                                    }
-                                    (ui::score_chip(j.score, &j.status))
-                                    (ui::icon("chevron-right", "icon icon-sm muted"))
-                                }
-                            }
-                        }
-                    }
-                }
+
             }
         }
     })
@@ -643,6 +641,9 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
             label.check.filter-check { input type="checkbox" name="remote" checked[filter.remote]; span{"Remote"} }
             label.check.filter-check { input type="checkbox" name="recent" checked[filter.recent]; span{"Newest first"} }
             button.btn.btn-primary.btn-sm type="submit"{(ui::icon("search", "icon icon-xs")) "Filter"}
+            @if !filter.search.is_empty() || (!review && !filter.status.is_empty()) || !filter.source.is_empty() || filter.remote || filter.min>0 || filter.recent {
+                button.btn.btn-ghost.btn-sm type="button" data-view=(if review {"review"} else {"jobs"}){"Reset"}
+            }
         }
     };
 
@@ -677,10 +678,13 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
                     @if filter.search.is_empty() && filter.status.is_empty() && filter.source.is_empty() && filter.min == 0 && !filter.remote && !filter.recent {
                         div.empty-state.compact {
                             span.icon-badge{(ui::icon("inbox", "icon"))}
-                            h3.display{"Inbox zero — for now"}
-                            p{"The crawler sweeps company boards every few minutes. New matches land here with a score and a reason."}
+                            h3.display{"Your inbox is empty"}
+                            p{"Choose company boards in Settings, then select Discover jobs to check for openings."}
                             button.btn.btn-primary.btn-sm type="button" data-view="settings"{"Choose boards"}
                         }
+                    } @else if review && filter.search.is_empty() && filter.source.is_empty() && !filter.remote && filter.min==0 {
+                        p{"Shortlist a role in the inbox to see it here."}
+                        button.btn.btn-outline.btn-sm type="button" data-view="jobs"{"Browse jobs"}
                     } @else {
                         p{"No matching jobs."}
                         button.btn.btn-ghost.btn-sm type="button" data-view=(if review {"review"} else {"jobs"}){"Clear filters"}
@@ -697,7 +701,7 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
                                     span.job-company{(job.company)}
                                     span.meta-sep{"·"}
                                     span.job-loc {(ui::icon("map-pin", "icon icon-xs")) (job.location)}
-                                    @if job.workplace != "unknown" && !job.workplace.is_empty() {
+                                    @if job.workplace != "unknown" && !job.workplace.is_empty() && !job.location.eq_ignore_ascii_case(&job.workplace) {
                                         span.meta-sep{"·"}
                                         span.capitalize{(job.workplace)}
                                     }
@@ -720,38 +724,36 @@ fn jobs(db: &Connection, f: &Form, review: bool) -> Result<Markup> {
                     }
                 }
             }
-            @if rows.len() > 25 {
-                (pager(filter.page, true))
+            @if rows.len() > 25 || filter.page > 0 {
+                (pager(filter.page, rows.len() > 25))
             }
         }
     };
 
     if review {
         return Ok(html! {
-            div.review-jobs {
+            div.review-jobs id="shortlist" {
                 (ui::section_title("Shortlisted jobs", Some(html! { span.mini-faint{(rows.len().min(25)) " shown"} })))
                 (toolbar)
-                @if !id.is_empty() { (detail(db, id)?) }
+                @if !id.is_empty() { (detail(db, id,true)?) }
                 (list)
             }
         });
     }
 
-    let content = if !id.is_empty() {
-        html! { (detail(db, id)?) }
-    } else {
-        html! { (toolbar) (list) }
-    };
+    if !id.is_empty() {
+        return Ok(html! {div.page.jobs-page {(detail(db,id,false)?)}});
+    }
 
     Ok(html! {
         div.page.jobs-page {
             (ui::page_header(
                 "Discovery",
                 "Job inbox",
-                Some("Use j and k to walk the list — open a row for the full brief, score and artifacts."),
+                Some("Open a role to see its match score and job description."),
                 header_actions,
             ))
-            (content)
+            (toolbar) (list)
         }
     })
 }
@@ -763,14 +765,16 @@ fn page(f: &Form) -> i64 {
         .clamp(0, 1_000_000)
 }
 
-fn detail(db: &Connection, id: &str) -> Result<Markup> {
+fn detail(db: &Connection, id: &str, review: bool) -> Result<Markup> {
     let mut stmt = db.prepare(
-        "SELECT title,company,location,workplace_type,status,description_clean,match_reasons,salary_info,match_score,source,date_discovered
+        "SELECT title,company,location,workplace_type,status,description_clean,match_reasons,salary_info,match_score,source,datetime(date_discovered,'localtime')
          FROM jobs WHERE id=?",
     )?;
     let mut rows = stmt.query([id])?;
     let Some(r) = rows.next()? else {
-        return Ok(html! { article.panel.detail-panel { p{"Job no longer available"} } });
+        return Ok(
+            html! { article.panel.detail-panel id="job-detail" { p{"Job no longer available"} } },
+        );
     };
     let title: String = r.get(0)?;
     let company: String = r.get(1)?;
@@ -812,8 +816,8 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                 ("Archive", "archived"),
                 ("Restore", "discovered"),
             ] {
-                @if status != new {
-                    button.btn.btn-outline.btn-sm type="button" data-action="job" data-id=(id) data-old=(status) data-new=(new){(label)}
+                @if status != new && (new!="discovered" || matches!(status.as_str(),"skipped"|"archived"|"filtered_out"|"ready_to_apply")) {
+                    button.btn.btn-sm class=(if new=="ready_to_apply" {"btn-primary"} else {"btn-outline"}) type="button" data-action="job" data-id=(id) data-old=(status) data-new=(new){(label)}
                 }
             }
             @if status == "ready_to_apply" {
@@ -824,7 +828,13 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
             @if partner::enabled() {
                 (worker_button("tailor", "Tailor résumé", id, "btn btn-outline btn-sm"))
                 @if status == "ready_to_apply" {
-                    (worker_button("start", "Start assisted review", id, "btn btn-primary btn-sm"))
+                    (worker_button("start", "Fill and pause for review", id, "btn btn-primary btn-sm"))
+                    @if partner::autonomous_allowed(db,id)? {
+                        button.btn.btn-danger.btn-sm type="button" data-action="partner" data-op="start" data-mode="autonomous" data-id=(id)
+                            data-confirm="Allow the worker to submit this application without another review? This can send your information to the employer." {
+                            "Allow autonomous submission"
+                        }
+                    }
                 }
             }
         }
@@ -834,9 +844,8 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
         article.panel.detail-panel {
             div.detail-header {
                 button.btn.btn-ghost.btn-sm.back-button type="button" data-detail="" {
-                    (ui::icon("arrow-left", "icon icon-xs")) "Back to inbox"
+                    (ui::icon("arrow-left", "icon icon-xs")) (if review {"Back to shortlist"} else {"Back to inbox"})
                 }
-                div.detail-glow aria-hidden="true" {}
                 div.detail-head-row {
                     div.detail-identity {
                         (ui::avatar(&company, "lg"))
@@ -846,7 +855,7 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                                 span.inline-hint {(ui::icon("briefcase", "icon icon-xs")) (company)}
                                 span.meta-sep{"·"}
                                 span.inline-hint {(ui::icon("map-pin", "icon icon-xs")) (location)}
-                                @if workplace != "unknown" && !workplace.is_empty() {
+                                @if workplace != "unknown" && !workplace.is_empty() && !location.eq_ignore_ascii_case(&workplace) {
                                     span.meta-sep{"·"}
                                     span.capitalize{(workplace)}
                                 }
@@ -908,7 +917,7 @@ fn detail(db: &Connection, id: &str) -> Result<Markup> {
                     } @else {
                         div.empty-inline {
                             span.icon-badge{(ui::icon("gauge", "icon"))}
-                            p{"Not scored yet — add skills or a profile summary, then run discovery again, or connect the Python worker for full matching."}
+                            p{"Not scored yet — save your skills or profile summary to recalculate local matches."}
                         }
                     }
                     @if !reasons_list.is_empty() {
@@ -1042,16 +1051,16 @@ fn review(db: &Connection, f: &Form) -> Result<Markup> {
     Ok(html! {
         div.page.page-narrow.review-page {
             (ui::page_header(
-                "Human in the loop",
+                "Applications",
                 "Review queue",
-                Some("Nothing submits without you. Runs that paused mid-form wait here — every answer and its provenance attached."),
+                Some("Check paused applications and manage your shortlist."),
                 actions,
             ))
             @if pending == 0 {
-                div.empty-state {
+                div.empty-state.queue-clear {
                     span.icon-badge{(ui::icon("shield-check", "icon"))}
-                    h3.display{"Nothing waiting — the queue is clean"}
-                    p{"When the applier pauses mid-run for your sign-off, the card appears here with every answer and its provenance."}
+                    h3.display{"No reviews pending"}
+                    p{"Assisted applications appear here when ready for approval."}
                 }
             } @else {
                 div.review-list {
@@ -1096,8 +1105,8 @@ struct AppRow {
 
 fn application_rows(db: &Connection, status: &str, limit: i64, offset: i64) -> Result<Vec<AppRow>> {
     let mut stmt = db.prepare(
-        "SELECT a.id, j.title, j.company, a.status, coalesce(a.started_at,''), a.platform,
-                coalesce(a.submission_mode,''), coalesce(a.duration_seconds,0), coalesce(a.completed_at,''),
+        "SELECT a.id, j.title, j.company, a.status, coalesce(datetime(a.started_at,'localtime'),''), a.platform,
+                coalesce(a.submission_mode,''), coalesce(a.duration_seconds,0), coalesce(datetime(a.completed_at,'localtime'),''),
                 coalesce(a.confirmation_receipt,''), coalesce(a.failure_reason,''), coalesce(a.failure_stage,''),
                 a.screenshot_path, j.id
          FROM applications a JOIN jobs j ON j.id=a.job_id
@@ -1128,8 +1137,8 @@ fn application_rows(db: &Connection, status: &str, limit: i64, offset: i64) -> R
 fn application_by_id(db: &Connection, id: &str) -> Result<Option<AppRow>> {
     Ok(db
         .query_row(
-            "SELECT a.id, j.title, j.company, a.status, coalesce(a.started_at,''), a.platform,
-                    coalesce(a.submission_mode,''), coalesce(a.duration_seconds,0), coalesce(a.completed_at,''),
+            "SELECT a.id, j.title, j.company, a.status, coalesce(datetime(a.started_at,'localtime'),''), a.platform,
+                    coalesce(a.submission_mode,''), coalesce(a.duration_seconds,0), coalesce(datetime(a.completed_at,'localtime'),''),
                     coalesce(a.confirmation_receipt,''), coalesce(a.failure_reason,''), coalesce(a.failure_stage,''),
                     a.screenshot_path, j.id
              FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?",
@@ -1174,7 +1183,7 @@ fn qa_answers(db: &Connection, id: &str) -> Result<Vec<(String, String, String, 
 
 fn events(db: &Connection, id: &str) -> Result<Vec<(String, String, String, String)>> {
     let mut q = db.prepare(
-        "SELECT coalesce(timestamp,''), event_type, message, coalesce(severity,'INFO')
+        "SELECT coalesce(datetime(timestamp,'localtime'),''), event_type, message, coalesce(severity,'INFO')
          FROM audit_logs WHERE entity_type='application' AND entity_id=? ORDER BY timestamp, rowid",
     )?;
     let rows = q.query_map([id], |r| {
@@ -1346,7 +1355,7 @@ fn applications(db: &Connection, f: &Form) -> Result<Markup> {
             (ui::page_header(
                 "Record",
                 "Applications",
-                Some("The accountability ledger — every submission, its mode, duration and confirmation receipt, kept immutably."),
+                Some("Expand an application to see its timeline, answers and receipt."),
                 header_actions,
             ))
             (filter)
@@ -1354,7 +1363,8 @@ fn applications(db: &Connection, f: &Form) -> Result<Markup> {
                 div.empty-state {
                     span.icon-badge{(ui::icon("file-search", "icon"))}
                     h3.display{"No applications yet"}
-                    p{"When a run submits, its row lands here with the proof — receipt, screenshot and duration. Until then this ledger stays empty."}
+                    p{"Start from a shortlisted role or record an application you sent yourself."}
+                    button.btn.btn-outline.btn-sm type="button" data-view="jobs"{"Browse jobs"}
                 }
             } @else if rows.is_empty() {
                 article.panel.empty-panel{p{"No records in this view."}}
@@ -1374,8 +1384,8 @@ fn applications(db: &Connection, f: &Form) -> Result<Markup> {
                     div.ledger-list {
                         @for item in items { (item) }
                     }
-                    @if rows.len() > 25 {
-                        (pager(n, true))
+                    @if rows.len() > 25 || n > 0 {
+                        (pager(n, rows.len() > 25))
                     }
                 }
             }
@@ -1622,14 +1632,15 @@ fn runs(db: &Connection, f: &Form) -> Result<Markup> {
             (ui::page_header(
                 "Automation",
                 "Run monitor",
-                Some("Every application run, stage by stage. Open one to watch it work and read the receipts."),
+                Some("Follow application progress and investigate failures."),
                 worker_actions,
             ))
             @if rows.is_empty() {
                 div.empty-state {
                     span.icon-badge{(ui::icon("radar", "icon"))}
                     h3.display{"No runs yet"}
-                    p{"Approve a job from the inbox and its run appears here — every stage, answer and receipt recorded as it happens."}
+                    p{"Shortlist a role in your inbox to get started."}
+                    button.btn.btn-outline.btn-sm type="button" data-view="jobs"{"Browse jobs"}
                 }
             } @else {
                 article.panel.runs-panel {
@@ -1689,7 +1700,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
     Ok(html! {
         div.page.page-narrow.profile-page {
             section.profile-hero {
-                span.eyebrow { span.eyebrow-line {} "Master profile" }
+                span.eyebrow { span.eyebrow-line {} "Profile" }
                 h1.page-title.display{(heading)}
                 div.profile-meta {
                     @if !p.fields[1].trim().is_empty() {
@@ -1707,6 +1718,11 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                     span.inline-hint {(ui::icon("shield-check", "icon icon-xs")) (p.fields[6])}
                 }
             }
+            nav.jump-links aria-label="Profile sections" {
+                button type="button" data-jump="personal"{"Personal details"}
+                button type="button" data-jump="import-fields"{"Import résumé"}
+                button type="button" data-jump="records"{"Experience, skills and answers"}
+            }
             article.panel.stats-strip {
                 div.profile-stat {
                     span.stat-label{"Skills"}
@@ -1721,8 +1737,8 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                     span.stat-number.hero-num.accent{(verified_bullets)}
                 }
             }
-            article.panel.profile-form-panel {
-                (ui::section_title("Personal information", Some(html! { span.mini-faint{"Used as ground truth for applications"} })))
+            article.panel.profile-form-panel id="personal" {
+                (ui::section_title("Personal information", Some(html! { span.mini-faint{"Used to fill applications"} })))
                 p.form-intro{"Complete the first seven fields. Review imported résumé text before saving."}
                 form.form-grid data-action="profile" {
                     @for (i, name) in store::PROFILE_FIELDS.iter().enumerate() {
@@ -1738,8 +1754,9 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                             }
                         }
                     }
-                    label.field-group.span-2.import-field {
-                        span.field-label{"Import résumé text into summary"}
+                    (resume_keywords(p))
+                    label.field-group.span-2.import-field id="import-fields" {
+                        span.field-label{"Import résumé fields"}
                         input id="resume" class="field file-field" type="file" accept=".pdf,.txt";
                         small.field-hint{"Text is extracted locally from a PDF or UTF-8 file under 5 MB. Review it before saving."}
                     }
@@ -1755,7 +1772,7 @@ fn profile_view(db: &Connection, p: &Profile) -> Result<Markup> {
                     }
                 }
             }
-            section.records-section {
+            section.records-section id="records" {
                 (ui::section_title("Résumé and answers", Some(html! { span.mini-faint{"Skills, experience, education, projects, certifications and Q&A"} })))
                 (records::show(db, &p.id)?)
             }
@@ -1771,21 +1788,36 @@ fn escape_id(id: &str) -> String {
         .collect()
 }
 
+fn resume_keywords(p: &Profile) -> Markup {
+    let names = p.prefs["resume_keywords"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    html! {label.field-group.span-2{
+        span.field-label{"Skill keywords for local matching"}
+        input.field name="resume_keywords" value=(names) placeholder="Rust, SQL, Git";
+        small.field-hint{"Comma separated. Add proficiency and dates separately under Skills."}
+    }}
+}
+
 fn onboarding(p: &Profile) -> Result<Markup> {
-    let steps = ["Import", "Facts", "Profile", "Preferences"];
+    let steps = ["Résumé", "Contact", "Links", "Preferences"];
     let step_icons = ["upload", "shield-check", "user", "settings"];
     Ok(html! {
         div.page.page-narrow.onboarding-page {
             div.onboarding-head {
                 span.eyebrow { span.eyebrow-line {} "First run" }
                 h1.page-title.display{"Set up JobSeeker"}
-                p.page-subtitle{"Set up your profile in four steps, one-time. Nothing is trusted until you confirm it."}
+                p.page-subtitle{"Import your résumé or start with a blank profile. You can edit everything before saving."}
             }
             div.step-rail data-ob-rail {
                 @for (i, step) in steps.iter().enumerate() {
                     div class=(format!("step-item{}", if i == 0 { " active" } else { "" })) data-ob-indicator=(i) {
                         span class=(format!("ob-step-dot{}", if i == 0 { " active" } else { "" })) {
-                            @if i == 0 { (i + 1) } @else { (i + 1) }
+                            (i + 1)
                         }
                         span.ob-step-label{(step)}
                         @if i < steps.len() - 1 { span.ob-step-line {} }
@@ -1796,20 +1828,22 @@ fn onboarding(p: &Profile) -> Result<Markup> {
                 div.ob-step data-ob-step="0" {
                     div.ob-step-head {
                         span.icon-badge {(ui::icon(step_icons[0], "icon"))}
-                        div { strong{(steps[0])} small{"Upload your résumé — extracted text becomes an editable draft you confirm."} }
+                        div { strong{"Build your profile"} small{"Your résumé stays on this device. Choose which details to keep."} }
                     }
-                    label.dropzone for="resume" {
-                        (ui::icon("upload", "icon dropzone-icon"))
-                        div.dropzone-copy {
-                            strong{"Drop your résumé here, or browse"}
-                            small{"PDF / TXT under 5 MB — text is extracted locally."}
+                    div.import-layout {
+                        label.dropzone for="resume" {
+                            (ui::icon("upload", "icon dropzone-icon"))
+                            div.dropzone-copy {
+                                strong{"Choose a résumé"}
+                                small{"PDF or TXT · Up to 5 MB"}
+                            }
+                            input id="resume" class="file-input" type="file" accept=".pdf,.txt";
                         }
-                        input id="resume" class="file-input" type="file" accept=".pdf,.txt";
-                    }
-                    label.field-group.summary-label for="f10" {
-                        span.field-label{"Summary"}
-                        textarea.field name="f10" rows="6" placeholder="Your professional summary — extracted résumé text lands here for review."{(p.fields[10])}
-                        small.field-hint{"Review the extracted text before saving. Edit freely."}
+                        (resume_keywords(p))
+                        label.field-group.summary-label {
+                            span.field-label{"Summary"}
+                            textarea.field name="f10" rows="4" placeholder="What kind of work are you looking for?"{(p.fields[10])}
+                        }
                     }
                 }
                 div.ob-step data-ob-step="1" hidden {
@@ -1935,10 +1969,22 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
             (ui::page_header(
                 "Configuration",
                 "Settings",
-                Some("Discovery pace, safety gates and risk lanes. Limits are enforced locally, not just in the UI."),
+                Some("Manage discovery, application permissions and daily limits."),
                 html! {},
             ))
+            nav.jump-links aria-label="Settings sections" {
+                @for (id,label) in [("discovery","Discovery"),("permissions","Applications"),("models","Models"),("hours","Hours"),("storage","Data"),("boards","Boards")] {
+                    button type="button" data-jump=(id){(label)}
+                }
+            }
             div.settings-stack {
+                article.panel.worker-panel data-online=(partner::enabled()) {
+                    span.icon-badge {(ui::icon("bot","icon"))}
+                    div {
+                        div.panel-title{"Application worker"}
+                        p.panel-sub role="status" data-worker-status{(partner::status())}
+                    }
+                }
                 article.panel.setting-panel.appearance-panel {
                     div.setting-head-row {
                         div {
@@ -1949,11 +1995,11 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                     }
                 }
                 form.settings-form data-action="settings" {
-                    article.panel.setting-panel {
+                    article.panel.setting-panel id="discovery" {
                         div.setting-head-row {
                             span.icon-badge {(ui::icon("gauge", "icon"))}
                             div {
-                                div.panel-title{"Discovery pacing"}
+                                div.panel-title{"Discovery schedule"}
                                 div.panel-sub{"How often the crawler sweeps, and how many companies it may touch per day."}
                             }
                         }
@@ -1973,11 +2019,11 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                         }
                         div.panel-footnote{"Default 5 min · 50 companies. Lower = gentler on boards."}
                     }
-                    article.panel.setting-panel {
-                        (ui::section_title("Submission & risk lanes", None))
+                    article.panel.setting-panel id="permissions" {
+                        (ui::section_title("Application permissions", None))
                         div.setting-rows {
                             div.setting-row {
-                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted pauses for your review; autonomous still requires a 95+ match, 100% deterministic answers and the opt-in below"} }
+                                div { div.row-label{"Submission mode"} div.row-hint{"Assisted requests pause for review. Autonomous mode enables a separate submission button for eligible non-LinkedIn roles scoring 95 or higher."} }
                                 select.field name="mode" aria-label="Submission mode" {
                                     option value="assisted" selected[s["mode"].as_str().unwrap_or("assisted") == "assisted"]{"Assisted review"}
                                     option value="autonomous" selected[s["mode"].as_str().unwrap_or("assisted") == "autonomous"]{"Autonomous (gated)"}
@@ -2018,8 +2064,8 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                             }
                         }
                     }
-                    article.panel.setting-panel {
-                        (ui::section_title("LLM configuration", Some(html! { span.mini-faint{"worker matching, tailoring & QA"} })))
+                    article.panel.setting-panel id="models" {
+                        (ui::section_title("Language models", Some(html! { span.mini-faint{"worker matching, tailoring & QA"} })))
                         div.form-grid.two-col {
                             label.field-group {
                                 span.field-label{"Provider"}
@@ -2048,7 +2094,7 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                         }
                         div.panel-footnote{"Spend this month: $" (format!("{:.2}", s["llm"]["spend_this_month_usd"].as_f64().unwrap_or(0.0))) ". API keys are stored separately in the OS keyring by the worker."}
                     }
-                    article.panel.setting-panel {
+                    article.panel.setting-panel id="hours" {
                         (ui::section_title("Working hours", None))
                         div.form-grid.two-col {
                             label.field-group {
@@ -2068,26 +2114,25 @@ fn preferences(db: &Connection, path: &Path) -> Result<Markup> {
                                 }
                             }
                         }
-                        div.form-actions.settings-save {
-                            span.field-hint{"Limits and hours are validated before saving."}
-                            button.btn.btn-primary.btn-md type="submit" {
-                                (ui::icon("check", "icon icon-sm")) "Save preferences"
-                            }
+                    }
+                    div.form-actions.settings-save {
+                        span.field-hint{"Save changes to discovery, permissions, models and hours."}
+                        button.btn.btn-primary.btn-md type="submit" {
+                            (ui::icon("check", "icon icon-sm")) "Save preferences"
                         }
                     }
                 }
-                article.panel.setting-panel {
+                article.panel.setting-panel id="storage" {
                     (ui::section_title("Local data", Some(html! {
-                        (ui::chip(if partner::enabled() {"worker configured"} else {"worker offline"}, if partner::enabled() {"pos"} else {"neutral"}))
+                        (ui::chip("SQLite", "neutral"))
                     })))
                     div.path-box.mono{(path.display())}
                     div.local-actions {
                         (action_button("backup", "Create database backup", "", "btn btn-outline btn-sm"))
                         (action_button("export", "Export applications", "", "btn btn-outline btn-sm"))
                     }
-                    p.panel-sub{(if partner::enabled(){"Local worker configured. Confirm its status on Runs."}else{"Worker offline. Manual tracking and discovery are available."})}
                 }
-                article.panel.setting-panel.boards-panel {
+                article.panel.setting-panel.boards-panel id="boards" {
                     (ui::section_title(&format!("Company boards · {}", boards.len()), Some(html! { span.mini-faint{(enabled) " enabled"} })))
                     form.toolbar.board-add-form data-action="board" {
                         input.field name="company" placeholder="Company" aria-label="Company" required;

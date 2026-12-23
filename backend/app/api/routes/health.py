@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -41,7 +40,6 @@ def get_health(db: Session = Depends(get_db)) -> HealthResponse:
         db_ok = False
 
     # 2. Count today's applications for caps
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     linkedin_used = 0
     ats_used = 0
     caps = {"linkedin": 25, "ats": 40}
@@ -59,14 +57,14 @@ def get_health(db: Session = Depends(get_db)) -> HealthResponse:
             ]
             li_stmt = select(func.count(Application.id)).where(
                 func.upper(Application.platform).contains("LINKEDIN"),
-                Application.started_at >= today_start,
+                func.date(Application.started_at, "localtime") == func.date("now", "localtime"),
                 Application.status.in_(active_statuses),
             )
             linkedin_used = db.execute(li_stmt).scalar() or 0
 
             ats_stmt = select(func.count(Application.id)).where(
                 ~func.upper(Application.platform).contains("LINKEDIN"),
-                Application.started_at >= today_start,
+                func.date(Application.started_at, "localtime") == func.date("now", "localtime"),
                 Application.status.in_(active_statuses),
             )
             ats_used = db.execute(ats_stmt).scalar() or 0

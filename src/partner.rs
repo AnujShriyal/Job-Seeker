@@ -1,50 +1,235 @@
-//! Optional adapter for a separately managed worker sharing this database.
+//! A worker is online only after its authenticated health check succeeds.
 use crate::{val, Form};
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use rusqlite::Connection;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{mpsc, Mutex},
     time::Duration,
 };
+type Credentials = (u16, String);
+static WORKER_CRAWLS: AtomicBool = AtomicBool::new(false);
+pub fn worker_crawls() -> bool {
+    WORKER_CRAWLS.load(Ordering::Acquire)
+}
+static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static STATE: Mutex<(Option<Credentials>, String)> = Mutex::new((None, String::new()));
 
-static CONNECTION: OnceLock<Mutex<Option<(u16, String)>>> = OnceLock::new();
-static CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
-
-fn connection_cell() -> &'static Mutex<Option<(u16, String)>> {
-    CONNECTION.get_or_init(|| Mutex::new(None))
+fn report(credentials: Option<Credentials>, message: impl Into<String>) {
+    *STATE.lock().unwrap() = (credentials, message.into());
+}
+pub fn status() -> String {
+    STATE.lock().unwrap().1.clone()
+}
+fn connection() -> Option<Credentials> {
+    STATE.lock().unwrap().0.clone()
+}
+pub fn enabled() -> bool {
+    STATE.lock().unwrap().0.is_some()
 }
 
-fn child_cell() -> &'static Mutex<Option<Child>> {
-    CHILD.get_or_init(|| Mutex::new(None))
+fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(seconds))
+        .build()?)
 }
+fn health(credentials: &Credentials) -> Result<()> {
+    let response = client(4)?
+        .get(format!("http://127.0.0.1:{}/api/v1/health", credentials.0))
+        .bearer_auth(&credentials.1)
+        .send()
+        .context("Worker unavailable. Check that the service is running")?;
+    ensure!(
+        response.status().is_success(),
+        "Worker health check returned HTTP {}. Check the port and token",
+        response.status()
+    );
+    let body: Value =
+        serde_json::from_reader(response.take(65536)).context("Invalid worker health response")?;
+    ensure!(
+        body["db"] == true && body["status"] == "ok",
+        "Worker database unavailable"
+    );
+    WORKER_CRAWLS.store(body["scheduler"]["crawl"] == "running", Ordering::Release);
+    ensure!(
+        body["explicit_submission_mode"] == true,
+        "Worker is outdated. Upgrade it to support explicit review modes"
+    );
 
-pub fn set_connection(port: u16, token: String) {
-    if let Ok(mut guard) = connection_cell().lock() {
-        *guard = Some((port, token));
-    }
+    Ok(())
 }
-
-fn connection() -> Option<(u16, String)> {
-    if let Ok(guard) = connection_cell().lock() {
-        if let Some(value) = guard.as_ref() {
-            return Some(value.clone());
+fn handshake(line: &str) -> Result<Credentials> {
+    let body: Value = serde_json::from_str(line).context("Malformed worker handshake")?;
+    let port = body["port"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n != 0)
+        .context("Invalid worker port")?;
+    let token = body["token"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .context("Missing worker token")?;
+    Ok((port, token.to_string()))
+}
+fn monitor(credentials: Credentials, managed: bool) {
+    loop {
+        let ready = health(&credentials);
+        if managed {
+            let mut guard = CHILD.lock().unwrap();
+            let Some(child) = guard.as_mut() else { return };
+            match child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(exit)) => {
+                    *guard = None;
+                    report(
+                        None,
+                        format!("Worker stopped ({exit}). Restart JobSeeker to reconnect."),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    report(None, format!("Cannot check worker process: {e}"));
+                    return;
+                }
+            }
         }
+        match ready {
+            Ok(()) => report(
+                Some(credentials.clone()),
+                if worker_crawls() {
+                    "Worker connected. Worker discovery is active, so desktop discovery is paused."
+                } else {
+                    "Worker connected. Health check passed."
+                },
+            ),
+            Err(err) => {
+                let paused = if worker_crawls() {
+                    " Desktop discovery paused until worker ownership is resolved."
+                } else {
+                    ""
+                };
+                report(None, format!("{err}. Retrying automatically.{paused}"))
+            }
+        }
+        std::thread::sleep(Duration::from_secs(10));
     }
-    let port = std::env::var("AUTOJOB_PORT").ok()?.parse::<u16>().ok()?;
-    let token = std::env::var("AUTOJOB_TOKEN").ok()?;
-    (port > 0 && !token.trim().is_empty()).then_some((port, token))
 }
 
+pub fn start_sidecar(data_dir: &Path, resource_dir: Option<&Path>) {
+    let dir = data_dir.to_owned();
+    let resources = resource_dir.map(Path::to_owned);
+    // Wait for the external scheduler's first health report before starting a sweep.
+    WORKER_CRAWLS.store(
+        std::env::var_os("AUTOJOB_PORT").is_some() && std::env::var_os("AUTOJOB_TOKEN").is_some(),
+        Ordering::Release,
+    );
+    report(None, "Checking worker configuration…");
+    std::thread::spawn(move || {
+        if let Err(err) = connect(&dir, resources.as_deref()) {
+            shutdown_sidecar();
+            WORKER_CRAWLS.store(false, Ordering::Release);
+            report(None, format!("Worker offline. {err}"));
+        }
+    });
+}
+fn connect(data_dir: &Path, resource_dir: Option<&Path>) -> Result<()> {
+    if std::env::var_os("AUTOJOB_PORT").is_some() || std::env::var_os("AUTOJOB_TOKEN").is_some() {
+        let port = std::env::var("AUTOJOB_PORT")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|n| *n != 0)
+            .context("Set a valid AUTOJOB_PORT and AUTOJOB_TOKEN together")?;
+        let token = std::env::var("AUTOJOB_TOKEN")
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .context("Missing AUTOJOB_TOKEN")?;
+        monitor((port, token), false);
+        return Ok(());
+    }
+    if std::env::var("AUTOJOB_DISABLE_WORKER")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        report(
+            None,
+            "Worker startup disabled. Local tracking is available.",
+        );
+        return Ok(());
+    }
+    let Some(executable) = worker_executable(resource_dir) else {
+        report(
+            None,
+            "No worker installed. Set AUTOJOB_WORKER_PATH or use local tracking.",
+        );
+        return Ok(());
+    };
+    ensure!(
+        executable.is_file(),
+        "AUTOJOB_WORKER_PATH does not point to a file"
+    );
+    let mut command = Command::new(executable);
+    command
+        .arg("--data-dir")
+        .arg(data_dir)
+        .args(["--host", "127.0.0.1", "--port", "0", "--parent-pid"])
+        .arg(std::process::id().to_string())
+        .args(["--log-level", "info"])
+        .env("AUTOJOB_WORKER_DISCOVERY", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("Could not launch worker: {e}"))?;
+    let stdout = child.stdout.take().context("Worker output missing")?;
+    *CHILD.lock().unwrap() = Some(child);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pending = Some(tx);
+        // Keep draining stdout after the handshake so the child cannot block on a full pipe.
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(payload) = line.strip_prefix("AUTOJOB_READY ") {
+                if let Some(sender) = pending.take() {
+                    let _ = sender.send(handshake(payload));
+                }
+            }
+        }
+    });
+    let credentials = rx
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => {
+                anyhow::anyhow!("No startup handshake after 30 seconds")
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                anyhow::anyhow!("Worker exited before the startup handshake")
+            }
+        })??;
+    monitor(credentials, true);
+    Ok(())
+}
+pub fn shutdown_sidecar() {
+    if let Some(mut child) = CHILD.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    report(None, "Worker stopped");
+}
 fn worker_executable(resource_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("AUTOJOB_WORKER_PATH").map(PathBuf::from) {
-        if path.is_file() {
-            return Some(path);
-        }
+        return Some(path);
     }
     let name = if cfg!(windows) {
         "autojob-core.exe"
@@ -64,86 +249,10 @@ fn worker_executable(resource_dir: Option<&Path>) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Start an optional sidecar worker when `AUTOJOB_WORKER_PATH` or an adjacent
-/// `autojob-core` executable is present. The handshake is read on a background
-/// thread so startup stays non-blocking; standalone desktop mode is unaffected.
-pub fn start_sidecar(data_dir: &Path, resource_dir: Option<&Path>) {
-    if connection().is_some() {
-        return;
-    }
-    if std::env::var("AUTOJOB_DISABLE_WORKER")
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
-    {
-        return;
-    }
-    let Some(executable) = worker_executable(resource_dir) else {
-        return;
-    };
-    let mut command = Command::new(&executable);
-    command
-        .arg("--data-dir")
-        .arg(data_dir)
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg("0")
-        .arg("--parent-pid")
-        .arg(std::process::id().to_string())
-        .arg("--log-level")
-        .arg("info")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let Ok(mut child) = command.spawn() else {
-        return;
-    };
-    let stdout = child.stdout.take();
-    if let Ok(mut guard) = child_cell().lock() {
-        *guard = Some(child);
-    }
-    if let Some(stdout) = stdout {
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Some(payload) = line.strip_prefix("AUTOJOB_READY ") else {
-                    continue;
-                };
-                let Ok(value) = serde_json::from_str::<Value>(payload) else {
-                    continue;
-                };
-                let Some(port) = value["port"].as_u64() else {
-                    continue;
-                };
-                let Some(token) = value["token"].as_str() else {
-                    continue;
-                };
-                if (1..=u16::MAX as u64).contains(&port) && !token.trim().is_empty() {
-                    set_connection(port as u16, token.to_string());
-                    break;
-                }
-            }
-        });
-    }
-}
-
-pub fn shutdown_sidecar() {
-    if let Ok(mut guard) = child_cell().lock() {
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-    if let Ok(mut guard) = connection_cell().lock() {
-        *guard = None;
-    }
-}
-pub fn enabled() -> bool {
-    connection().is_some()
+pub fn autonomous_allowed(db: &Connection, id: &str) -> Result<bool> {
+    let s = crate::settings::load(db)?;
+    Ok(s["mode"]=="autonomous" && s["autonomous_opt_in"]==true &&
+ db.prepare("SELECT 1 FROM jobs WHERE id=? AND status='ready_to_apply' AND match_score>=95 AND lower(ats_provider)!='linkedin' AND lower(source) NOT LIKE '%linkedin%' AND lower(application_url) NOT LIKE '%linkedin.com%'")?.exists([id])?)
 }
 pub fn request(db: &Connection, f: &Form) -> Result<String> {
     let (port, token) = connection().context("Application worker is offline")?;
@@ -156,7 +265,13 @@ pub fn request(db: &Connection, f: &Form) -> Result<String> {
             match op {
                 "start" => {
                     ensure!(db.prepare("SELECT 1 FROM jobs WHERE id=? AND status='ready_to_apply' AND NOT EXISTS (SELECT 1 FROM applications WHERE job_id=jobs.id AND status NOT IN ('FAILED','CANCELLED','ABORTED','DISCARDED'))")?.exists([id])?,"Job already active or unavailable");
-                    format!("applications/start/{id}")
+                    let mode = val(f, "mode");
+                    ensure!(
+                        mode == "assisted" || (mode == "autonomous" && autonomous_allowed(db, id)?),
+                        "Submission mode changed. Refresh the job before starting."
+                    );
+                    health(&(port, token.clone()))?;
+                    format!("applications/start/{id}?requested_mode={mode}")
                 }
                 "tailor" => {
                     ensure!(db.prepare("SELECT 1 FROM jobs WHERE id=? AND status NOT IN ('applied','applying','tailoring')")?.exists([id])?,"Job unavailable");
@@ -176,11 +291,7 @@ pub fn request(db: &Connection, f: &Form) -> Result<String> {
         }
         _ => bail!("Unknown worker action"),
     };
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()?;
+    let client = client(90)?;
     let url = format!("http://127.0.0.1:{port}/api/v1/{endpoint}");
     let response = if op == "status" {
         client.get(url)
@@ -188,10 +299,11 @@ pub fn request(db: &Connection, f: &Form) -> Result<String> {
         client.post(url)
     }
     .bearer_auth(token)
-    .send()?;
+    .send()
+    .context("Worker request interrupted. Check the application history before retrying")?;
     ensure!(
         response.status().is_success(),
-        "Worker returned HTTP {}",
+        "Worker returned HTTP {}. Refresh the job and check Runs for details",
         response.status()
     );
     let data: serde_json::Value = serde_json::from_reader(response.take(512 * 1024))?;
@@ -240,4 +352,25 @@ pub fn artifact(db: &Connection, path: &Path, f: &Form) -> Result<String> {
     }
     ensure!(bytes.starts_with(b"%PDF-"), "Expected PDF document");
     Ok(pdf_extract::extract_text_from_mem(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_handshake() {
+        for line in [
+            r#"{}"#,
+            r#"{"port":0,"token":"abc"}"#,
+            r#"{"port":65536,"token":"abc"}"#,
+            r#"{"port":9999,"token":" "}"#,
+            "invalid",
+        ] {
+            assert!(handshake(line).is_err());
+        }
+        assert_eq!(
+            handshake(r#"{"port":9999,"token":"abc"}"#).unwrap(),
+            (9999, "abc".into())
+        );
+    }
 }
